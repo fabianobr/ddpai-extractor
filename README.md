@@ -45,6 +45,21 @@ o disco a tem, o que permite listar também viagens cujo vídeo já foi sobrescr
 pela câmera (abrem no painel como "Sem vídeo", só com mapa e linha do tempo). Use
 `--fonte trajeto` para exigir a trilha ou `--fonte gps` para usar só os `.git`.
 
+O relógio da câmera costuma estar em outro fuso que o do computador. Por padrão,
+o deslocamento é o oposto do fuso local do computador (câmera em UTC-3 e
+computador em UTC-3: `10800` segundos). Se a câmera usa um fuso diferente do
+computador (por exemplo, importando em uma máquina em UTC), defina
+`DDPAI_CAMERA_UTC_OFFSET_S` com o deslocamento da câmera em segundos:
+
+```bash
+DDPAI_CAMERA_UTC_OFFSET_S=10800 python3 -m src.processing.trip_import --data 2026-11-21
+```
+
+Quando o disco tem também os arquivos `.git`, o importador mede o relógio da
+trajetória contra eles e avisa se o valor padrão estiver errado. Reimportar um
+dia já importado por outra fonte substitui as viagens do mesmo período (os
+vídeos antigos não são apagados).
+
 Viagens que atravessam a meia-noite são incluídas inteiras. A detecção usa GPS
 e descarta arquivos classificados como parados ou sem dados GPS. Depois, abra
 o painel com `./run.sh` e acesse http://localhost:8765/web/.
