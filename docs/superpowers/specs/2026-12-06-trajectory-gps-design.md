@@ -88,8 +88,8 @@ flowchart TD
     instant (the camera is set to local time); overridable by env `DDPAI_CAMERA_UTC_OFFSET_S`.
   - `select_videos(video_dir, start_cam, end_cam)` → videos whose `[start, start+DDDD)` overlaps
     the trip's camera window, sorted.
-  - `assign_camera_segments(points, videos, offset_s)` → sets `camera_segment` on each point to the
-    video whose window contains `timestamp - offset`, else leaves it unset.
+  - Video sync: `build_video_sync` accepts an explicit clock calibration, so trajectory points
+    (which have no `camera_segment`) are located in the merged video by camera time `ts - Z`.
   - `check_clock(points, nmea_points, default_offset_s)` → `(offset_s, confidence)`: find the shift
     between trajectory and NMEA by minimizing the median distance of moving points (speed > 10 km/h)
     over shifts −180..180 s; combine with the NMEA calibration (`estimate_clock_calibration`) to get
