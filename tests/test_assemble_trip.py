@@ -134,6 +134,58 @@ class TestAssembleTrip(unittest.TestCase):
                                 front=[TRIP_ID + '_0060.mp4'], calibration=calibration)
         self.assertEqual(trip['video_sync']['confidence'], 'medium')
 
+    CALIBRATION = {'offset_s': 0.0, 'offset_spread_s': 0.0, 'offset_typical_spread_s': 0.0,
+                   'offset_outlier_segments': 0, 'offset_samples': 3, 'confidence': 'medium'}
+
+    def test_calibrated_trip_merges_the_only_camera_with_files(self):
+        trip, merge_info = self.assemble(make_points(segment=False), front=[TRIP_ID + '_0060.mp4'],
+                                         calibration=self.CALIBRATION)
+        self.assertEqual(trip['video_status'], 'no_rear')
+        self.assertIsNone(trip['video_rear'])
+        self.assertEqual(trip['video_front'], 'merged_videos/%s_front.mp4' % TRIP_ID)
+        self.assertEqual(merge_info, [bd.report_trip_marker(TRIP_ID), 'merged Front'])
+        self.assertEqual(trip['video_sync']['status'], 'ok')
+
+    def test_calibrated_trip_merges_only_rear(self):
+        trip, merge_info = self.assemble(make_points(segment=False), rear=[TRIP_ID + '_0060_A.mp4'],
+                                         calibration=self.CALIBRATION)
+        self.assertEqual(trip['video_status'], 'no_front')
+        self.assertEqual(trip['video_rear'], 'merged_videos/%s_rear.mp4' % TRIP_ID)
+        self.assertIsNone(trip['video_front'])
+        self.assertEqual(merge_info, [bd.report_trip_marker(TRIP_ID), 'merged Rear'])
+
+    def test_calibrated_trip_single_camera_merge_failure(self):
+        with mock.patch.object(bd, 'merge_videos', return_value=(False, ['boom'])), \
+                mock.patch.object(bd, 'extract_video_duration', return_value=60.0), \
+                mock.patch('sys.stdout', new_callable=io.StringIO):
+            trip = bd.assemble_trip(TRIP_ID, make_points(segment=False), [], ['/x/%s_0060.mp4' % TRIP_ID],
+                                    tempfile.gettempdir(), [], calibration=self.CALIBRATION)
+        self.assertEqual(trip['video_status'], 'merge_failed_front')
+        self.assertIsNone(trip['video_front'])
+
+    def test_calibrated_trip_does_not_truncate_to_min(self):
+        merged = {}
+
+        def recording_merge(video_list, output_path, camera_type='Rear', debug_log=None, use_stream_copy=True):
+            merged[camera_type] = list(video_list)
+            return fake_merge(video_list, output_path, camera_type)
+
+        with mock.patch.object(bd, 'merge_videos', side_effect=recording_merge), \
+                mock.patch.object(bd, 'extract_video_duration', return_value=60.0), \
+                mock.patch('sys.stdout', new_callable=io.StringIO):
+            trip = bd.assemble_trip(TRIP_ID, make_points(segment=False),
+                                    ['/x/20260101100000_a.mp4', '/x/20260101100100_a.mp4'],
+                                    ['/x/20260101100100_b.mp4'], tempfile.gettempdir(), [],
+                                    calibration=self.CALIBRATION)
+        self.assertEqual(len(merged['Rear']), 2)
+        self.assertEqual(len(merged['Front']), 1)
+        self.assertEqual(trip['video_status'], 'ok')
+
+    def test_nmea_trip_still_ignores_single_camera_and_truncates(self):
+        trip, merge_info = self.assemble(make_points(), front=[TRIP_ID + '_0060.mp4'])
+        self.assertIsNone(trip['video_front'])
+        self.assertEqual(merge_info, [])
+
     def test_assemble_trip_rejects_gps_without_altitude(self):
         trip, merge_info = self.assemble(make_points(altitude=0))
         self.assertIsNone(trip)

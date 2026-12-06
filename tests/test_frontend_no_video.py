@@ -84,6 +84,82 @@ assert.strictEqual(M.tripHasVideo({video_status: 'no_videos'}), false);
 ''')
 
 
+# Viagem sintética com só uma câmera (a dianteira): a traseira não tem arquivo e mapeia para null.
+ONE_CAMERA_TRIP = r'''
+const front = points.map((p, i) => i < 10 ? null : (i - 10) * 10);
+const oneCamera = {...trip, video_front: 'merged_videos/x_front.mp4', video_rear: null, video_status: 'no_rear',
+  video_duration_s: null, video_sync: {...trip.video_sync, front, rear: nulls.slice(), status: 'partial'}};
+'''
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node.js necessário para validar o JavaScript')
+class TestTripWithSingleCamera(unittest.TestCase):
+    def check(self, body):
+        result = run_node(ONE_CAMERA_TRIP + body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_model_reports_video_and_gaps_only_for_the_camera_with_footage(self):
+        self.check(r'''
+assert.strictEqual(M.tripHasVideo(oneCamera), true);
+assert.strictEqual(M.hasFineSync(oneCamera), true);
+assert.deepStrictEqual(M.cameraGaps(oneCamera, 'rear'), []);
+assert.deepStrictEqual(M.cameraGaps(oneCamera, 'front'), [{startIndex: 0, endIndex: 9}]);
+const titles = M.deriveChapters(oneCamera).filter(c => c.type === 'gap').map(c => c.title);
+assert.deepStrictEqual(titles, ['Sem vídeo dianteiro']);
+''')
+
+    def test_mapping_works_on_the_available_camera(self):
+        self.check(r'''
+assert.strictEqual(S.timeForPoint(oneCamera, 'front', 15), 50);
+assert.strictEqual(S.timeForPoint(oneCamera, 'front', 3), null);
+assert.strictEqual(S.timeForPoint(oneCamera, 'rear', 15), null);
+assert.strictEqual(S.pointAtVideoTime(oneCamera, 'rear', 50), null);
+assert.strictEqual(S.pointAtVideoTime(oneCamera, 'front', 50), 15);
+''')
+
+    def test_linked_players_ignore_the_camera_without_file(self):
+        self.check(r'''
+function fakeVideo(lazySrc) {
+  const handlers = {};
+  return {dataset: lazySrc ? {lazySrc} : {}, paused: true, currentTime: 0, duration: 100, calls: [],
+    addEventListener(name, fn) { (handlers[name] = handlers[name] || []).push(fn); },
+    emit(name) { (handlers[name] || []).forEach(fn => fn()); },
+    hasAttribute() { return false; },
+    play() { this.calls.push('play'); this.paused = false; return Promise.resolve(); },
+    pause() { this.calls.push('pause'); this.paused = true; }};
+}
+const rear = fakeVideo(null), frontVideo = fakeVideo('../merged_videos/x_front.mp4');
+const state = {mode: 'linked', activeVideo: 'front', isSyncing: false};
+S.linkVideos(rear, frontVideo, state, () => oneCamera);
+frontVideo.currentTime = 60;
+frontVideo.paused = false;
+['play', 'seeking', 'timeupdate', 'pause'].forEach(name => frontVideo.emit(name));
+assert.deepStrictEqual(rear.calls, []);
+assert.strictEqual(rear.currentTime, 0);
+''')
+
+
+class TestSingleCameraPage(unittest.TestCase):
+    def function_body(self, name):
+        m = re.search(r'function %s\(' % re.escape(name), HTML)
+        self.assertIsNotNone(m, name)
+        nxt = re.search(r'\n\s*(?:async\s+)?function [A-Za-z_$][\w$]*\(', HTML[m.end():])
+        return HTML[m.start():m.end() + nxt.start() if nxt else len(HTML)]
+
+    def test_main_camera_moves_to_the_one_with_footage(self):
+        self.assertIn('syncState.activeVideo = CAMERAS.find(hasVideo)', self.function_body('loadTripVideos'))
+
+    def test_swap_and_side_by_side_need_both_cameras(self):
+        body = self.function_body('updateLayoutButtons')
+        self.assertIn("$('camera-swap').disabled = !both", body)
+        self.assertIn("$('layout-side').disabled = !both", body)
+        self.assertIn('hasVideo(other)', self.function_body('swapCamera'))
+
+    def test_camera_without_file_has_a_note_and_no_gap_flag(self):
+        self.assertIn('Sem vídeo desta câmera', self.function_body('renderCameraNote'))
+        self.assertIn('hasVideo(camera)', self.function_body('updateCameraGaps'))
+
+
 class TestNoVideoPage(unittest.TestCase):
     def function_body(self, name):
         m = re.search(r'function %s\(' % re.escape(name), HTML)

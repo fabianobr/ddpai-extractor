@@ -1190,8 +1190,10 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
     """Validate, merge videos and build the JSON trip dict for one group of GPS points.
 
     ``all_points`` must be sorted by timestamp; ``rear_videos``/``front_videos`` are the
-    camera files of the trip. When both cameras have footage only the first
-    min(rear, front) files of each are merged. Merged videos are written to
+    camera files of the trip. NMEA trips (``calibration`` is None): when both cameras have footage
+    only the first min(rear, front) files of each are merged, and a trip with a single camera is
+    not merged. Calibrated (trajectory) trips merge every file of each camera, including a single
+    camera with footage, because each camera is mapped independently. Merged videos are written to
     ``merged_video_dir`` while the JSON paths stay ``merged_videos/<id>_<camera>.mp4``.
     The report marker and the ffmpeg debug lines are appended to ``merge_info``.
     ``calibration`` (see video_timeline.build_video_sync) replaces the clock offset
@@ -1233,8 +1235,49 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
     print("  🎬 Smart merge strategy...")
     rear_count = len(rear_videos)
     front_count = len(front_videos)
+    rear_output = os.path.join(merged_video_dir, f'{group_id}_rear.mp4')
+    front_output = os.path.join(merged_video_dir, f'{group_id}_front.mp4')
 
-    if rear_count > 0 and front_count > 0:
+    if calibration is not None and (rear_count > 0 or front_count > 0):
+        # Trajectory trips: each camera maps GPS to its own footage, so nothing is truncated
+        # and a camera that is the only one with files is still merged.
+        print("  🎬 Merging videos (each camera in full)...")
+        merge_info.append(report_trip_marker(group_id))
+        if rear_count > 0:
+            rear_ok, rear_debug = merge_videos(rear_videos, rear_output, 'Rear')
+            for line in rear_debug or []:
+                print(line, flush=True)
+            merge_info.extend(rear_debug or [])
+        if front_count > 0:
+            front_ok, front_debug = merge_videos(front_videos, front_output, 'Front')
+            for line in front_debug or []:
+                print(line, flush=True)
+            merge_info.extend(front_debug or [])
+
+        if rear_count > 0 and front_count > 0:
+            if rear_ok and front_ok:
+                video_status = "ok"
+                video_notes = f"Merged {rear_count} rear + {front_count} front videos successfully"
+            elif not rear_ok and not front_ok:
+                video_status = "merge_failed"
+                video_notes = "Both rear and front video merges failed"
+            elif not rear_ok:
+                video_status = "merge_failed_rear"
+                video_notes = f"Rear video merge failed ({rear_count} rear, {front_count} front files)"
+            else:
+                video_status = "merge_failed_front"
+                video_notes = f"Front video merge failed ({rear_count} rear, {front_count} front files)"
+        elif rear_count > 0:
+            video_status = "no_front" if rear_ok else "merge_failed_rear"
+            video_notes = (f"Only rear videos available ({rear_count} rear, 0 front)" if rear_ok
+                           else f"Rear video merge failed ({rear_count} rear, 0 front files)")
+        else:
+            video_status = "no_rear" if front_ok else "merge_failed_front"
+            video_notes = (f"Only front videos available (0 rear, {front_count} front)" if front_ok
+                           else f"Front video merge failed (0 rear, {front_count} front files)")
+        print(f"     Status: {video_status}")
+
+    elif rear_count > 0 and front_count > 0:
         # Both cameras have videos: use min() to ensure sync
         merge_count = min(rear_count, front_count)
 
@@ -1253,8 +1296,6 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
 
         # Merge the limited video lists
         print("  🎬 Merging videos...")
-        rear_output = os.path.join(merged_video_dir, f'{group_id}_rear.mp4')
-        front_output = os.path.join(merged_video_dir, f'{group_id}_front.mp4')
 
         merge_info.append(report_trip_marker(group_id))
         rear_ok, rear_debug = merge_videos(rear_videos, rear_output, 'Rear')

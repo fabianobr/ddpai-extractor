@@ -30,11 +30,11 @@ class BuildFromTrajectoryCase(unittest.TestCase):
         for directory in (self.traj, self.rear, self.front, self.out):
             directory.mkdir()
 
-    def run_build(self, tar_dir=None, offset='10800'):
+    def run_build(self, tar_dir=None, offset='10800', duration=600.0, merge=fake_merge):
         env = mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': offset})
         with env, \
-                mock.patch.object(bd, 'merge_videos', side_effect=fake_merge), \
-                mock.patch.object(bd, 'extract_video_duration', return_value=600.0), \
+                mock.patch.object(bd, 'merge_videos', side_effect=merge), \
+                mock.patch.object(bd, 'extract_video_duration', return_value=duration), \
                 mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
             result = bt.build(str(self.traj), tar_dir, str(self.rear), str(self.front), str(self.out))
         self.output = stdout.getvalue()
@@ -105,6 +105,46 @@ class TestBuild(BuildFromTrajectoryCase):
             self.assertEqual(self.run_build(), 0)
         self.assertEqual(len(self.trips()), 1)
         self.assertIn('seg_000000.geojson.gz', self.output)
+
+
+class TestVideoCoverage(BuildFromTrajectoryCase):
+    def test_cameras_with_uneven_footage_are_merged_in_full(self):
+        self.add_moving_trajectory()
+        for minute in range(10):                      # rear 10:00-10:09, front 10:05-10:09
+            (self.rear / ('2026010110%02d00_0060_A.mp4' % minute)).write_bytes(b'')
+        for minute in range(5, 10):
+            (self.front / ('2026010110%02d00_0060.mp4' % minute)).write_bytes(b'')
+        merged = {}
+
+        def recording_merge(video_list, output_path, camera_type='Rear', debug_log=None, use_stream_copy=True):
+            merged[camera_type] = [os.path.basename(path) for path in video_list]
+            return fake_merge(video_list, output_path, camera_type)
+
+        self.assertEqual(self.run_build(duration=60.0, merge=recording_merge), 0)
+        self.assertEqual(len(merged['Rear']), 10)
+        self.assertEqual(merged['Front'][0], '20260101100500_0060.mp4')
+        self.assertEqual(len(merged['Front']), 5)
+        trip = self.trips()[0]
+        self.assertEqual(trip['video_status'], 'ok')
+        self.assertTrue(trip['video_rear'] and trip['video_front'])
+        sync = trip['video_sync']
+        self.assertTrue(all(value is not None for value in sync['rear']))
+        self.assertIsNone(sync['front'][0])          # front has no footage for the first minutes
+        self.assertIsNotNone(sync['front'][-1])
+        self.assertEqual(sync['status'], 'partial')
+
+    def test_single_camera_with_footage_is_merged(self):
+        self.add_moving_trajectory()
+        self.add_videos(rear=False)
+        self.assertEqual(self.run_build(), 0)
+        trip = self.trips()[0]
+        self.assertEqual(trip['video_status'], 'no_rear')
+        self.assertIsNone(trip['video_rear'])
+        self.assertEqual(trip['video_front'], 'merged_videos/%s_front.mp4' % TRIP_ID)
+        self.assertTrue((self.out / 'merged_videos' / (TRIP_ID + '_front.mp4')).exists())
+        self.assertFalse((self.out / 'merged_videos' / (TRIP_ID + '_rear.mp4')).exists())
+        self.assertEqual(trip['video_sync']['status'], 'ok')
+        self.assertEqual(len(trip['video_sync']['front']), len(trip['points']))
 
 
 class TestNmeaClockCheck(BuildFromTrajectoryCase):
