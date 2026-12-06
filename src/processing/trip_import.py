@@ -13,8 +13,11 @@ import sys
 import tempfile
 
 from src.extraction import build_database as builder
+from src.extraction import trajectory as traj
 
 ROOT = Path(__file__).resolve().parents[2]
+GPS_DIR = 'DCIM/203gps/tar'
+TRAJECTORY_DIR = 'DCIM/205trajectory'
 
 
 class IndexUnreadable(Exception):
@@ -97,7 +100,68 @@ def parse_selection(value, count):
 
 def find_disks():
     roots = glob.glob('/run/media/*/*') + glob.glob('/media/*/*') + glob.glob('/Volumes/*')
-    return sorted(set(Path(root) for root in roots if (Path(root) / 'DCIM/203gps/tar').is_dir()))
+    return sorted(set(Path(root) for root in roots
+                      if any((Path(root) / folder).is_dir() for folder in (GPS_DIR, TRAJECTORY_DIR))))
+
+
+def choose_source(disk, requested):
+    """'trajeto' or 'gps'. `auto` prefers the camera trajectory tracks when the disk has them.
+
+    An explicitly requested source must have its folder on the disk, otherwise ValueError.
+    """
+    disk = Path(disk)
+    folders = {'trajeto': disk / TRAJECTORY_DIR, 'gps': disk / GPS_DIR}
+    if requested == 'auto':
+        return 'trajeto' if folders['trajeto'].is_dir() else 'gps'
+    if requested not in folders:
+        raise ValueError('Fonte desconhecida: {}'.format(requested))
+    if not folders[requested].is_dir():
+        raise ValueError('O disco não tem a pasta {} exigida pela fonte "{}".'.format(folders[requested], requested))
+    return requested
+
+
+def trajectory_bounds(group, zone=None):
+    """Local (start, end) of a group of trajectories, from the UTC time of its first and last point."""
+    points = traj.trip_points(group)
+    return tuple(points[i]['timestamp'].replace(tzinfo=timezone.utc).astimezone(zone) for i in (0, -1))
+
+
+def discover_trajectory_trips(root, day, zone=None):
+    """Trajectory trips overlapping the local day plus every segment that could not be read.
+
+    Returns (trips, unreadable): trips are lists of Trajectory (start or end date == day,
+    like `choose_groups`); unreadable are the paths of segments that failed to parse.
+    """
+    errors = []
+    trips = []
+    for group in traj.group_trajectories(traj.load_trajectories(str(root), errors=errors)):
+        start, end = trajectory_bounds(group, zone)
+        if start.date() <= day <= end.date():
+            trips.append(group)
+    unreadable = []
+    _remember(unreadable, errors)
+    return trips, unreadable
+
+
+def warn_unreadable_trajectories(paths, out=None):
+    paths = list(dict.fromkeys(paths))
+    if not paths:
+        return
+    out = out or sys.stderr
+    print("AVISO: {} segmento(s) de trajetória ilegível(is) ou truncado(s). O que deu para ler foi "
+          "aproveitado e o resto se perdeu, então pode haver pontos faltando. "
+          "Verifique o cartão/arquivos:".format(len(paths)), file=out)
+    for path in paths:
+        print('  - {}'.format(path), file=out)
+
+
+def trajectory_has_video(group, front_dir):
+    """True when the front camera has footage overlapping the trip (camera-clock window)."""
+    points = traj.trip_points(group)
+    first, last = points[0]['timestamp'], points[-1]['timestamp']
+    start_cam = first - timedelta(seconds=traj.camera_offset_s(first))
+    end_cam = last - timedelta(seconds=traj.camera_offset_s(last))
+    return bool(traj.select_videos(str(front_dir), start_cam, end_cam))
 
 
 def load_index(path):
@@ -195,8 +259,13 @@ def _backup(path, backup_dir, prefix, stamp):
     return backup
 
 
-def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_unreadable_index=False, notify=print):
-    """Build the given GPS archives and MERGE the result into root/data (never replace it)."""
+def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_unreadable_index=False, notify=print,
+                 source='gps', nmea_dir=None):
+    """Build the given GPS archives (or trajectory folders) and MERGE the result into root/data (never replace it).
+
+    With source='trajeto', `paths` are trajectory folders and `nmea_dir` (optional) holds the NMEA
+    archives used to check the trajectory clock.
+    """
     root = Path(root)
     index_path = root / 'data/trips.json'
     report_path = root / 'data/merge_report.txt'
@@ -217,7 +286,7 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
     if report_path.exists():
         _backup(report_path, backup_dir, 'merge_report', stamp)
     with tempfile.TemporaryDirectory(prefix='ddpai-import-') as tmp:
-        tar_dir = os.path.join(tmp, 'tar')
+        tar_dir = os.path.join(tmp, 'traj' if source == 'trajeto' else 'tar')
         out_dir = os.path.join(tmp, 'out')
         os.makedirs(tar_dir)
         os.makedirs(os.path.join(out_dir, 'data'))
@@ -227,10 +296,15 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
         os.symlink(str(root / 'merged_videos'), os.path.join(out_dir, 'merged_videos'))
         for path in paths:
             os.symlink(os.path.abspath(path), os.path.join(tar_dir, os.path.basename(path)))
-        notify('Gerando GPS e vídeos para {} arquivo(s)...'.format(len(paths)))
+        notify('Gerando GPS e vídeos para {} {}...'.format(len(paths), 'trajeto(s)' if source == 'trajeto' else 'arquivo(s)'))
         env = os.environ.copy()
         env['PYTHONUNBUFFERED'] = '1'
-        rc = runner([str(root / 'build.sh'), tar_dir, str(rear), str(front), out_dir], cwd=str(root), env=env)
+        if source == 'trajeto':
+            command = [sys.executable, '-m', 'src.extraction.build_from_trajectory', tar_dir,
+                       str(nmea_dir) if nmea_dir else '-', str(rear), str(front), out_dir]
+        else:
+            command = [str(root / 'build.sh'), tar_dir, str(rear), str(front), out_dir]
+        rc = runner(command, cwd=str(root), env=env)
         if rc:
             return rc
         try:
@@ -269,6 +343,8 @@ def main():
     parser.add_argument('--todas', action='store_true', help='Processa todas as viagens encontradas sem perguntar')
     parser.add_argument('--substituir-indice-ilegivel', action='store_true',
                         help='Se data/trips.json existir mas estiver corrompido, guarda uma cópia e começa um índice novo')
+    parser.add_argument('--fonte', choices=('auto', 'trajeto', 'gps'), default='auto',
+                        help='Origem do GPS: trajetória da câmera, arquivos NMEA (.git) ou auto (trajetória se existir)')
     args = parser.parse_args()
     try:
         day = datetime.strptime(args.data, '%Y-%m-%d').date() if args.data else date.today() - timedelta(days=1)
@@ -290,11 +366,18 @@ def main():
             parser.error('Disco inválido.')
     else:
         disk = disks[0]
-    gps = disk / 'DCIM/203gps/tar'
+    try:
+        source = choose_source(disk, args.fonte)
+    except ValueError as exc:
+        parser.error(str(exc))
+    gps = disk / GPS_DIR
+    trajectories = disk / TRAJECTORY_DIR
     rear = disk / 'DCIM/200video/rear'
     front = disk / 'DCIM/200video/front'
-    if not all(path.is_dir() for path in (gps, rear, front)):
-        parser.error('Disco incompleto: são necessárias as pastas de GPS, vídeo traseiro e dianteiro.')
+    source_dir = trajectories if source == 'trajeto' else gps
+    if not all(path.is_dir() for path in (source_dir, rear, front)):
+        parser.error('Disco incompleto: são necessárias as pastas de GPS ({}), vídeo traseiro e dianteiro.'.format(
+            'trajetória' if source == 'trajeto' else 'NMEA'))
     try:
         load_index(ROOT / 'data/trips.json')
     except IndexUnreadable as exc:
@@ -302,34 +385,56 @@ def main():
             print('ERRO: índice existente ilegível, nada foi alterado: {}\n'
                   'Corrija/restaure o arquivo ou use --substituir-indice-ilegivel.'.format(exc), file=sys.stderr)
             return 2
-    files = sorted(str(path) for path in gps.glob('*.git'))
-    print('Disco: {}\nAnalisando {} arquivos GPS para {}...'.format(disk, len(files), day), flush=True)
-    groups, parking, unreadable = discover_groups(files, day)
-    warn_unreadable(unreadable)
-    if not groups:
-        print('Nenhuma viagem detectada para essa data; {} arquivos foram classificados como parados ou sem GPS{}.'.format(
-            len(parking), ' (incluindo {} ilegível(is), veja o aviso acima)'.format(len(set(unreadable))) if unreadable else ''))
-        return 1
-    print('\nViagens detectadas (horário local):')
-    for index, group in enumerate(groups, 1):
-        points = group_points(group)
-        start, end = local_trip_bounds(group, points=points)
-        stats = builder.compute_trip_stats(points)
-        print('  {}. {} → {} | {:.1f} km | {} arquivo(s)'.format(index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), stats['distance_km'], len(group)))
-    print('Observação: arquivos classificados como parados ou sem GPS são excluídos.')
+    if source == 'trajeto':
+        print('Disco: {}\nAnalisando trajetórias da câmera para {}...'.format(disk, day), flush=True)
+        trips, unreadable = discover_trajectory_trips(str(trajectories), day)
+        warn_unreadable_trajectories(unreadable)
+        if not trips:
+            print('Nenhuma viagem detectada para essa data nas trajetórias.')
+            return 1
+        print('\nViagens detectadas (horário local):')
+        for index, group in enumerate(trips, 1):
+            start, end = trajectory_bounds(group)
+            stats = builder.compute_trip_stats(traj.trip_points(group))
+            print('  {}. {} → {} | {:.1f} km | {}'.format(
+                index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), stats['distance_km'],
+                'com vídeo' if trajectory_has_video(group, front) else 'sem vídeo'))
+        print('Observação: trajetos parados ou muito curtos são excluídos.')
+        items = trips
+    else:
+        files = sorted(str(path) for path in gps.glob('*.git'))
+        print('Disco: {}\nAnalisando {} arquivos GPS para {}...'.format(disk, len(files), day), flush=True)
+        groups, parking, unreadable = discover_groups(files, day)
+        warn_unreadable(unreadable)
+        if not groups:
+            print('Nenhuma viagem detectada para essa data; {} arquivos foram classificados como parados ou sem GPS{}.'.format(
+                len(parking), ' (incluindo {} ilegível(is), veja o aviso acima)'.format(len(set(unreadable))) if unreadable else ''))
+            return 1
+        print('\nViagens detectadas (horário local):')
+        for index, group in enumerate(groups, 1):
+            points = group_points(group)
+            start, end = local_trip_bounds(group, points=points)
+            stats = builder.compute_trip_stats(points)
+            print('  {}. {} → {} | {:.1f} km | {} arquivo(s)'.format(index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), stats['distance_km'], len(group)))
+        print('Observação: arquivos classificados como parados ou sem GPS são excluídos.')
+        items = groups
     if args.todas:
-        selected = list(range(len(groups)))
+        selected = list(range(len(items)))
     else:
         while True:
             choice = input('Escolha números separados por vírgula, T para todas ou Q para sair: ').strip()
             if choice.lower() == 'q':
                 return 0
             try:
-                selected = parse_selection(choice, len(groups))
+                selected = parse_selection(choice, len(items))
                 break
             except ValueError as exc:
                 print(exc)
-    paths = [path for index in selected for path in groups[index]]
+    if source == 'trajeto':
+        paths = [trajectory.folder for index in selected for trajectory in items[index]]
+        return import_trips(paths, rear, front, replace_unreadable_index=args.substituir_indice_ilegivel,
+                            source='trajeto', nmea_dir=gps if gps.is_dir() else None)
+    paths = [path for index in selected for path in items[index]]
     return import_trips(paths, rear, front, replace_unreadable_index=args.substituir_indice_ilegivel)
 
 
