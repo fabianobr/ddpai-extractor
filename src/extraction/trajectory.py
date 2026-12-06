@@ -18,8 +18,10 @@ import os
 import re
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
+from statistics import median
 
-from src.extraction.build_database import GAP_THRESHOLD, compute_trip_stats
+from src.extraction.build_database import GAP_THRESHOLD, compute_trip_stats, haversine_distance
+from src.extraction.video_timeline import estimate_clock_calibration
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,13 @@ INVALID_HDOP = 99.0          # hdop >= 99 (the camera writes 99.9) marks an inva
 PARKED_MAX_DISTANCE_KM = 0.6  # same parked rule as build_database.is_parking_file
 PARKED_MAX_AVG_SPEED_KMH = 3.0
 CAMERA_OFFSET_ENV = 'DDPAI_CAMERA_UTC_OFFSET_S'
+CLOCK_HIGH_MAX_DELTA_S = 3.0     # measured vs default offset: <= 3 s high, <= 10 s medium, else low
+CLOCK_MEDIUM_MAX_DELTA_S = 10.0
+CLOCK_MIN_SPEED_KMH = 10.0       # only moving NMEA points can pin down a time shift
+CLOCK_MAX_SAMPLES = 300
+CLOCK_MAX_SHIFT_S = 180
+CLOCK_MAX_MEDIAN_M = 30.0        # best shift must match the path this closely
+CLOCK_MIN_MATCHES = 3            # a shift needs this many overlapping points to count
 
 _EPOCH = datetime(1970, 1, 1)
 _VIDEO_NAME = re.compile(r'^(\d{14})_(\d{4})(?:_[A-Za-z])?\.mp4$')
@@ -188,3 +197,78 @@ def select_videos(video_dir, start_cam, end_cam):
         if start <= end_cam and end > start_cam:
             selected.append(path)
     return sorted(selected)
+
+
+def _epoch_second(timestamp):
+    """Whole-second key of a naive UTC timestamp (rounded to the nearest second)."""
+    return int(round((timestamp - _EPOCH).total_seconds()))
+
+
+def _best_shift(points, nmea_points):
+    """Shift ``s`` (seconds, -180..180) such that NMEA at ``t`` sits where the trajectory was at ``t + s``.
+
+    Returns ``None`` if there are no moving NMEA points or no shift matches within
+    ``CLOCK_MAX_MEDIAN_M`` metres (median distance over the sampled points).
+    """
+    by_second = {}
+    for point in points:
+        by_second.setdefault(_epoch_second(point['timestamp']), point)
+    moving = [p for p in nmea_points if (p.get('speed_kmh') or 0) > CLOCK_MIN_SPEED_KMH]
+    if len(moving) > CLOCK_MAX_SAMPLES:
+        step = len(moving) / CLOCK_MAX_SAMPLES
+        moving = [moving[int(i * step)] for i in range(CLOCK_MAX_SAMPLES)]
+    samples = [(_epoch_second(p['timestamp']), p['lat'], p['lon']) for p in moving]
+    best = None
+    for shift in range(-CLOCK_MAX_SHIFT_S, CLOCK_MAX_SHIFT_S + 1):
+        distances = []
+        for second, lat, lon in samples:
+            other = by_second.get(second + shift)
+            if other is not None:
+                distances.append(haversine_distance(lat, lon, other['lat'], other['lon']) * 1000.0)
+        if len(distances) < CLOCK_MIN_MATCHES:
+            continue
+        error = median(distances)
+        if best is None or error < best[0]:
+            best = (error, shift)
+    if best is None or best[0] >= CLOCK_MAX_MEDIAN_M:
+        return None
+    return best[1]
+
+
+def check_clock(points, nmea_points, default_offset_s):
+    """Measure the trajectory clock offset against the NMEA track and compare with the default.
+
+    Trajectory ``ts`` follows the camera clock, NMEA carries true GPS time, and the camera
+    shows the same place in NMEA a few tens of seconds after the trajectory. So the
+    trajectory-minus-camera offset is ``(NMEA - camera) + shift``, where ``shift`` is the
+    time shift that best aligns the two paths. Returns a calibration dict (keys of
+    ``estimate_clock_calibration`` for ``build_video_sync``) plus ``clock_check``
+    (``'nmea'``/``'none'``) and ``clock_check_delta_s`` (measured - default, or ``None``).
+    Without a usable NMEA track the default offset is kept with ``medium`` confidence.
+    """
+    nmea_calibration = estimate_clock_calibration(nmea_points) if nmea_points else None
+    shift = None
+    if nmea_calibration and nmea_calibration['offset_s'] is not None:
+        shift = _best_shift(points, nmea_points)
+    if shift is None:
+        return {'offset_s': default_offset_s, 'offset_spread_s': None,
+                'offset_typical_spread_s': None, 'offset_outlier_segments': 0,
+                'offset_samples': 0, 'confidence': 'medium',
+                'clock_check': 'none', 'clock_check_delta_s': None}
+    measured = nmea_calibration['offset_s'] + shift
+    delta = measured - default_offset_s
+    if abs(delta) <= CLOCK_HIGH_MAX_DELTA_S:
+        confidence = 'high'
+    elif abs(delta) <= CLOCK_MEDIUM_MAX_DELTA_S:
+        confidence = 'medium'
+    else:
+        confidence = 'low'
+        print("Aviso: o relogio da trajetoria difere %.1f s do padrao (medido %.1f s, padrao %.1f s)"
+              % (delta, measured, default_offset_s))
+    return {'offset_s': measured,
+            'offset_spread_s': nmea_calibration['offset_spread_s'],
+            'offset_typical_spread_s': nmea_calibration['offset_typical_spread_s'],
+            'offset_outlier_segments': nmea_calibration['offset_outlier_segments'],
+            'offset_samples': nmea_calibration['offset_samples'],
+            'confidence': confidence,
+            'clock_check': 'nmea', 'clock_check_delta_s': delta}
