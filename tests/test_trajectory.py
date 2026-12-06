@@ -1,6 +1,8 @@
 """Reading and grouping the camera's 205trajectory tracks (synthetic data only)."""
+import math
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +46,26 @@ class ReadTrajectoryTests(unittest.TestCase):
                                   sat=[10, 10, 0, 10, 10])
         stamps = [p['timestamp'] for p in tj.read_trajectory(folder)]
         self.assertEqual(stamps, [T0, T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)])
+
+    def test_skips_points_with_null_or_non_numeric_fields(self):
+        folder = os.path.join(self.root, 'a')
+        os.makedirs(folder)
+        base = int(T0.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        write_segment(folder, 0, [base, base + 1000, base + 2000, base + 3000, None],
+                      [[0.0, 0.0, 5.0], [None, 0.001, 5.0], [0.0, None, 5.0], [0.0, 0.003, 5.0],
+                       [0.0, 0.004, 5.0]],
+                      [1.0] * 5, [0.0] * 5, [1.0] * 5, [9] * 5)
+        points = tj.read_trajectory(folder)
+        self.assertEqual([p['timestamp'] for p in points],
+                         [T0, T0 + timedelta(seconds=3)])
+
+    def test_null_altitude_keeps_the_point_with_zero_altitude(self):
+        folder = os.path.join(self.root, 'a')
+        os.makedirs(folder)
+        write_segment(folder, 0, [0, 1000], [[0.0, 0.0, None], [0.0, 0.001]],
+                      [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [9, 9])
+        points = tj.read_trajectory(folder)
+        self.assertEqual([p['altitude'] for p in points], [0.0, 0.0])
 
     def test_multi_segment_dedup_and_sort(self):
         folder = write_trajectory(self.root, 'a', T0, 1200, segment_size=600)
@@ -150,15 +172,46 @@ class ClockTests(unittest.TestCase):
 
     def test_camera_offset_defaults_to_minus_local_zone(self):
         env = {k: v for k, v in os.environ.items() if k != 'DDPAI_CAMERA_UTC_OFFSET_S'}
+        previous_tz = os.environ.get('TZ')
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.dict(os.environ, {'TZ': 'America/Sao_Paulo'}):
-            import time
             time.tzset()
             try:
                 self.assertEqual(tj.camera_offset_s(datetime(2026, 1, 1, 13, 0, 0)), 10800.0)
             finally:
                 os.environ.pop('TZ', None)
+                if previous_tz is not None:
+                    os.environ['TZ'] = previous_tz
                 time.tzset()
+
+    def test_camera_offset_is_never_negative_zero_on_a_utc_host(self):
+        env = {k: v for k, v in os.environ.items() if k != 'DDPAI_CAMERA_UTC_OFFSET_S'}
+        previous_tz = os.environ.get('TZ')
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.dict(os.environ, {'TZ': 'UTC'}):
+            time.tzset()
+            try:
+                offset = tj.camera_offset_s(datetime(2026, 1, 1, 13, 0, 0))
+            finally:
+                os.environ.pop('TZ', None)
+                if previous_tz is not None:
+                    os.environ['TZ'] = previous_tz
+                time.tzset()
+        self.assertEqual(offset, 0.0)
+        self.assertEqual(math.copysign(1.0, offset), 1.0)
+
+    def test_invalid_camera_offset_env_is_a_clear_error(self):
+        for bad in ('abc', '3h', 'nan', 'inf'):
+            with self.subTest(value=bad), mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': bad}):
+                with self.assertRaises(tj.CameraOffsetError) as caught:
+                    tj.camera_offset_s(T0)
+                message = str(caught.exception)
+                self.assertIn('DDPAI_CAMERA_UTC_OFFSET_S', message)
+                self.assertIn(bad, message)
+                self.assertIn('segundos', message)
+
+    def test_negative_zero_env_is_normalised(self):
+        with mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': '-0'}):
+            self.assertEqual(math.copysign(1.0, tj.camera_offset_s(T0)), 1.0)
 
 
 class SelectVideosTests(unittest.TestCase):

@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -30,8 +30,8 @@ class BuildFromTrajectoryCase(unittest.TestCase):
         for directory in (self.traj, self.rear, self.front, self.out):
             directory.mkdir()
 
-    def run_build(self, tar_dir=None):
-        env = mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': '10800'})
+    def run_build(self, tar_dir=None, offset='10800'):
+        env = mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': offset})
         with env, \
                 mock.patch.object(bd, 'merge_videos', side_effect=fake_merge), \
                 mock.patch.object(bd, 'extract_video_duration', return_value=600.0), \
@@ -137,6 +137,92 @@ class TestNmeaClockCheck(BuildFromTrajectoryCase):
         self.assertEqual(sync['clock_check'], 'nmea')
         self.assertEqual(sync['confidence'], 'high')
         self.assertEqual(sync['clock_offset_s'], 10805.0)
+
+
+NMEA_LAG_S = 49  # the same place shows up this many seconds later in the NMEA track
+
+
+def nmea_like_trajectory(count=600, camera_offset_s=10849):
+    """NMEA points on the path of ``write_trajectory`` (+NMEA_LAG_S late); segment names follow the camera clock."""
+    points = []
+    for i in range(count):
+        minute_start = START_UTC + timedelta(seconds=NMEA_LAG_S + (i // 60) * 60)
+        points.append({'lat': round(i * 0.0002, 6), 'lon': 0.0, 'speed_kmh': 50.0, 'altitude': 10.0,
+                       'heading': 90.0, 'timestamp': START_UTC + timedelta(seconds=i + NMEA_LAG_S),
+                       'camera_segment': (minute_start - timedelta(seconds=camera_offset_s)).strftime('%Y%m%d%H%M%S')})
+    return points
+
+
+class TestWrongDefaultOffset(BuildFromTrajectoryCase):
+    """Host zone differs from the camera zone: the default offset (0) is wrong, the data used 10800."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_moving_trajectory()
+        self.add_videos()
+        self.tar_dir = Path(self._tmp.name) / 'tar'
+        self.tar_dir.mkdir()
+        for name in ('20260101100049_0600.git',      # camera 10:00:49: ~3 h away from the default window
+                     '20260101000000_0600.git',      # 10 h earlier: inside +-1 day, outside the GPS window
+                     '20251225100000_0600.git'):     # days earlier: never read
+            (self.tar_dir / name).write_bytes(b'')
+        self.read = []
+
+    def fake_extract(self, path, errors=None):
+        self.read.append(os.path.basename(path))
+        return nmea_like_trajectory()
+
+    def test_measures_the_real_offset_and_picks_the_right_videos(self):
+        with mock.patch.object(bt.bd, 'extract_gps_from_tar', side_effect=self.fake_extract):
+            self.assertEqual(self.run_build(str(self.tar_dir), offset='0'), 0)
+        trip = self.trips()[0]
+        sync = trip['video_sync']
+        self.assertEqual(sync['clock_check'], 'nmea')
+        self.assertEqual(sync['confidence'], 'low')
+        self.assertEqual(sync['clock_offset_s'], 10800)
+        self.assertEqual(sync['clock_check_delta_s'], 10800)
+        self.assertIn('AVISO', self.output)
+        self.assertIn('DDPAI_CAMERA_UTC_OFFSET_S', self.output)
+        self.assertEqual(trip['id'], '20260101130000')  # the id keeps the default offset (spec)
+        self.assertEqual(trip['video_status'], 'ok')
+        self.assertNotIn('20251225100000_0600.git', self.read)
+
+    def test_correct_default_offset_reads_only_overlapping_archives(self):
+        with mock.patch.object(bt.bd, 'extract_gps_from_tar', side_effect=self.fake_extract):
+            self.assertEqual(self.run_build(str(self.tar_dir), offset='10800'), 0)
+        self.assertEqual(self.trips()[0]['video_sync']['clock_check'], 'nmea')
+        self.assertEqual(self.trips()[0]['video_sync']['clock_check_delta_s'], 0)
+        self.assertEqual(sorted(set(self.read)), ['20260101100049_0600.git'])
+
+
+class TestMessagesAndOffsetErrors(BuildFromTrajectoryCase):
+    def test_messages_are_portuguese_with_diacritics(self):
+        self.add_moving_trajectory()
+        broken = self.traj / 'broken'
+        broken.mkdir()
+        (broken / 'seg_000000.geojson.gz').write_bytes(b'not gzip')
+        with self.assertLogs('src.extraction.trajectory', 'WARNING'):
+            self.run_build()
+        self.assertIn('Lendo trajetórias', self.output)
+        self.assertIn('AVISO: segmentos de trajetória ilegíveis', self.output)
+        self.assertIn('relógio', self.output)
+
+    def test_invalid_offset_env_prints_error_and_returns_2(self):
+        self.add_moving_trajectory()
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            result = self.run_build(offset='abc')
+        self.assertEqual(result, 2)
+        self.assertIn('DDPAI_CAMERA_UTC_OFFSET_S', stderr.getvalue())
+        self.assertIn('ERRO', stderr.getvalue())
+
+    def test_main_returns_2_on_invalid_offset_env(self):
+        self.add_moving_trajectory()
+        env = mock.patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': 'abc'})
+        with env, mock.patch('sys.stdout', new_callable=io.StringIO), \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            result = bt.main([str(self.traj), '-', str(self.rear), str(self.front), str(self.out)])
+        self.assertEqual(result, 2)
+        self.assertIn('ERRO', stderr.getvalue())
 
 
 if __name__ == '__main__':

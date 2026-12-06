@@ -14,6 +14,7 @@ import glob
 import gzip
 import json
 import logging
+import math
 import os
 import re
 from collections import namedtuple
@@ -44,6 +45,12 @@ _EPOCH = datetime(1970, 1, 1)
 _VIDEO_NAME = re.compile(r'^(\d{14})_(\d{4})(?:_[A-Za-z])?\.mp4$')
 
 
+def _is_number(value):
+    """True for a finite int/float (``None``, strings and booleans are not numbers)."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
 def _utc_from_ms(ms):
     return _EPOCH + timedelta(milliseconds=ms)
 
@@ -68,12 +75,16 @@ def _segment_points(path):
             if sats[i] == 0:
                 continue
             lon, lat = coordinates[i][0], coordinates[i][1]
+            if not (_is_number(stamps[i]) and _is_number(lat) and _is_number(lon)):
+                continue  # a point without a usable time/position cannot be placed on the trip
             altitude = coordinates[i][2] if len(coordinates[i]) > 2 else 0.0
+            if not _is_number(altitude):
+                altitude = 0.0  # keep the fix: the position matters more than a missing altitude
             points.append({
                 'lat': lat,
                 'lon': lon,
                 'speed_kmh': float(speeds[i] or 0.0),
-                'altitude': float(altitude or 0.0),
+                'altitude': float(altitude),
                 'heading': float(courses[i] or 0.0),
                 'timestamp': _utc_from_ms(stamps[i]),
             })
@@ -159,17 +170,31 @@ def group_trajectories(trajectories):
             if compute_trip_stats(trip_points(g))['distance_km'] >= MIN_TRAJECTORY_TRIP_KM]
 
 
+class CameraOffsetError(ValueError):
+    """``DDPAI_CAMERA_UTC_OFFSET_S`` is set to something that is not a number of seconds."""
+
+
 def camera_offset_s(timestamp):
     """Camera-clock offset in seconds: ``offset_s = point_timestamp - camera_time``.
 
-    Env ``DDPAI_CAMERA_UTC_OFFSET_S`` overrides; otherwise it is minus the host local zone's
-    UTC offset at ``timestamp`` (naive UTC), e.g. UTC-3 -> 10800.
+    Env ``DDPAI_CAMERA_UTC_OFFSET_S`` overrides (``CameraOffsetError`` if it is not a finite
+    number); otherwise it is minus the host local zone's UTC offset at ``timestamp`` (naive UTC),
+    e.g. UTC-3 -> 10800. Never returns ``-0.0``.
     """
     override = os.environ.get(CAMERA_OFFSET_ENV)
     if override not in (None, ''):
-        return float(override)
+        try:
+            value = float(override)
+        except ValueError:
+            value = math.nan
+        if not math.isfinite(value):
+            raise CameraOffsetError(
+                'Valor inválido em %s: "%s". Informe o deslocamento do relógio da câmera em relação '
+                'ao UTC, em segundos (por exemplo 10800 para uma câmera ajustada em UTC-3).'
+                % (CAMERA_OFFSET_ENV, override))
+        return value + 0.0
     local = timestamp.replace(tzinfo=timezone.utc).astimezone()
-    return -local.utcoffset().total_seconds()
+    return 0.0 - local.utcoffset().total_seconds()
 
 
 def trip_id(points):
@@ -263,8 +288,9 @@ def check_clock(points, nmea_points, default_offset_s):
         confidence = 'medium'
     else:
         confidence = 'low'
-        print("Aviso: o relogio da trajetoria difere %.1f s do padrao (medido %.1f s, padrao %.1f s)"
-              % (delta, measured, default_offset_s))
+        print("AVISO: o relógio da trajetória difere %.1f s do padrão (medido %.1f s, padrão %.1f s). "
+              "Se a câmera usa outro fuso que o computador, defina %s (em segundos)."
+              % (delta, measured, default_offset_s, CAMERA_OFFSET_ENV))
     return {'offset_s': measured,
             'offset_spread_s': nmea_calibration['offset_spread_s'],
             'offset_typical_spread_s': nmea_calibration['offset_typical_spread_s'],
