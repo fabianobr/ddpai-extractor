@@ -142,7 +142,7 @@ class TestImportTrajectory(TempCase):
 
 
 class TestMainTrajectory(TempCase):
-    def make_disk(self, with_gps=False):
+    def make_disk(self, with_gps=False, rear=True):
         disk = self.root / 'disk'
         write_trajectory(disk / 'DCIM/205trajectory', 'abcd', datetime(2026, 11, 21, 12, 0), 1200)
         (disk / 'DCIM/200video/rear').mkdir(parents=True)
@@ -150,14 +150,16 @@ class TestMainTrajectory(TempCase):
         front.mkdir(parents=True)
         # camera clock = UTC-3 (offset 10800 s): the trip starts 09:00 camera time
         (front / '20261121085900_0120_F.mp4').write_bytes(b'v')
+        if rear:
+            (disk / 'DCIM/200video/rear/20261121085900_0120_R.mp4').write_bytes(b'v')
         if with_gps:
             (disk / 'DCIM/203gps/tar').mkdir(parents=True)
         return disk
 
-    def run_main(self, disk, *extra):
+    def run_main(self, disk, *extra, day='2026-11-21'):
         import io
         from contextlib import redirect_stdout
-        argv = ['trip_import', '--disco', str(disk), '--data', '2026-11-21', '--todas'] + list(extra)
+        argv = ['trip_import', '--disco', str(disk), '--data', day, '--todas'] + list(extra)
         out = io.StringIO()
         with patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': '10800'}), \
                 patch('sys.argv', argv), patch.object(trip_import, 'import_trips', return_value=0) as imp, \
@@ -185,12 +187,58 @@ class TestMainTrajectory(TempCase):
         rc, text, imp = self.run_main(self.make_disk(), '--fonte', 'trajeto')
         self.assertEqual(rc, 0)
 
-    def test_sem_video_when_front_has_no_footage(self):
+    def test_sem_video_when_no_camera_has_footage(self):
+        disk = self.make_disk()
+        for folder in ('front', 'rear'):
+            for f in (disk / 'DCIM/200video' / folder).iterdir():
+                f.unlink()
+        rc, text, imp = self.run_main(disk)
+        self.assertIn('| sem vídeo', text)
+
+    def test_listing_says_only_front_when_rear_has_no_footage(self):
+        rc, text, imp = self.run_main(self.make_disk(rear=False))
+        self.assertIn('| só dianteira', text)
+        self.assertNotIn('com vídeo', text)
+
+    def test_listing_says_only_rear_when_front_has_no_footage(self):
         disk = self.make_disk()
         for f in (disk / 'DCIM/200video/front').iterdir():
             f.unlink()
         rc, text, imp = self.run_main(disk)
-        self.assertIn('sem vídeo', text)
+        self.assertIn('| só traseira', text)
+
+    def test_hint_to_try_gps_when_auto_found_no_trajectory_trip(self):
+        disk = self.make_disk(with_gps=True)
+        rc, text, imp = self.run_main(disk, day='2026-11-10')
+        self.assertEqual(rc, 1)
+        self.assertIn('--fonte gps', text)
+        imp.assert_not_called()
+
+    def test_no_hint_when_source_was_explicit(self):
+        disk = self.make_disk(with_gps=True)
+        rc, text, _ = self.run_main(disk, '--fonte', 'trajeto', day='2026-11-10')
+        self.assertEqual(rc, 1)
+        self.assertNotIn('--fonte gps', text)
+
+    def test_no_hint_when_the_disk_has_no_gps_folder(self):
+        rc, text, _ = self.run_main(self.make_disk(), day='2026-11-10')
+        self.assertEqual(rc, 1)
+        self.assertNotIn('--fonte gps', text)
+
+    def test_invalid_camera_offset_env_is_a_clear_error(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        disk = self.make_disk(with_gps=True)
+        argv = ['trip_import', '--disco', str(disk), '--data', '2026-11-21', '--todas']
+        err = io.StringIO()
+        with patch.dict(os.environ, {'DDPAI_CAMERA_UTC_OFFSET_S': 'abc'}), patch('sys.argv', argv), \
+                patch.object(trip_import, 'import_trips', return_value=0) as imp, \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = trip_import.main()
+        self.assertEqual(rc, 2)
+        self.assertIn('DDPAI_CAMERA_UTC_OFFSET_S', err.getvalue())
+        self.assertIn('ERRO', err.getvalue())
+        imp.assert_not_called()
 
 
 if __name__ == '__main__':

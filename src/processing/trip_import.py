@@ -155,13 +155,20 @@ def warn_unreadable_trajectories(paths, out=None):
         print('  - {}'.format(path), file=out)
 
 
-def trajectory_has_video(group, front_dir):
-    """True when the front camera has footage overlapping the trip (camera-clock window)."""
+def trajectory_video_label(group, rear_dir, front_dir):
+    """What the footage of the disk covers for a trip: 'com vídeo' (both cameras), 'só dianteira',
+    'só traseira' or 'sem vídeo' (camera-clock window of the trip, like the builder)."""
     points = traj.trip_points(group)
     first, last = points[0]['timestamp'], points[-1]['timestamp']
     start_cam = first - timedelta(seconds=traj.camera_offset_s(first))
     end_cam = last - timedelta(seconds=traj.camera_offset_s(last))
-    return bool(traj.select_videos(str(front_dir), start_cam, end_cam))
+    has_front = bool(traj.select_videos(str(front_dir), start_cam, end_cam))
+    has_rear = bool(traj.select_videos(str(rear_dir), start_cam, end_cam))
+    if has_front and has_rear:
+        return 'com vídeo'
+    if has_front:
+        return 'só dianteira'
+    return 'só traseira' if has_rear else 'sem vídeo'
 
 
 def load_index(path):
@@ -189,6 +196,63 @@ def merge_index(old, new):
     by_id.update({t['id']: t for t in new['trips']})
     merged['trips'] = [by_id[key] for key in sorted(by_id)]
     return merged
+
+
+def _parse_utc(value):
+    """Naive UTC datetime of an ISO timestamp (optional fraction / 'Z' / offset), None if unusable."""
+    if not isinstance(value, str):
+        return None
+    match = re.match(r'^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$', value.strip())
+    if not match:
+        return None
+    try:
+        moment = datetime.strptime(match.group(1) + ' ' + match.group(2), '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return None
+    if match.group(3):
+        moment += timedelta(microseconds=int(match.group(3)[:6].ljust(6, '0')))
+    zone = match.group(4)
+    if zone and zone != 'Z':
+        sign = -1 if zone[0] == '-' else 1
+        digits = zone[1:].replace(':', '')
+        moment -= sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    return moment
+
+
+def _trip_window(trip):
+    """(start, end) naive UTC of a trip from start_timestamp + duration_min, None if unknown."""
+    start = _parse_utc(trip.get('start_timestamp'))
+    minutes = trip.get('duration_min')
+    if start is None or isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes < 0:
+        return None
+    return start, start + timedelta(minutes=minutes)
+
+
+def superseded_trips(old, new):
+    """Trips of `old` (other id) whose time window overlaps a trip of `new`.
+
+    The same drive imported from another GPS source gets a different id, so the old copy would
+    be duplicated. Trips without a usable window are never superseded; touching windows do not overlap.
+    """
+    windows = [_trip_window(t) for t in new['trips']]
+    windows = [w for w in windows if w]
+    new_ids = {t['id'] for t in new['trips']}
+    found = []
+    for old_trip in (old or {}).get('trips', []):
+        window = _trip_window(old_trip)
+        if old_trip['id'] in new_ids or window is None:
+            continue
+        if any(window[0] < end and start < window[1] for start, end in windows):
+            found.append(old_trip)
+    return found
+
+
+def _describe_superseded(trips):
+    parts = []
+    for old_trip in trips:
+        videos = [old_trip[key] for key in ('video_front', 'video_rear') if old_trip.get(key)]
+        parts.append('{} ({})'.format(old_trip['id'], ', '.join(videos) if videos else 'sem vídeo'))
+    return '; '.join(parts)
 
 
 _MARKER = re.compile(r'^' + re.escape(builder.REPORT_TRIP_MARKER) + r'(\S+)\s*$')
@@ -317,7 +381,16 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
             notify('ERRO: a geração não produziu um índice válido: {}'.format(exc))
         if new is None:
             return 1
-        merged = merge_index(old, new)
+        superseded = superseded_trips(old, new)
+        if superseded:
+            dropped = {t['id'] for t in superseded}
+            merged = merge_index(dict(old, trips=[t for t in old['trips'] if t['id'] not in dropped]), new)
+            notify('AVISO: {} viagem(ns) anterior(es) com o mesmo período foi(ram) substituída(s) por esta importação '
+                   '(provavelmente o mesmo trajeto vindo de outra fonte de GPS): {}. Os arquivos de vídeo antigos '
+                   'NÃO foram apagados; apague-os se não precisar mais. O índice anterior está em working_data/backups.'
+                   .format(len(superseded), _describe_superseded(superseded)))
+        else:
+            merged = merge_index(old, new)
         new_report_path = os.path.join(out_dir, 'data/merge_report.txt')
         new_report = Path(new_report_path).read_text(encoding='utf-8') if os.path.exists(new_report_path) else ''
         report_text = new_report
@@ -389,11 +462,18 @@ def main():
                   'Corrija/restaure o arquivo ou use --substituir-indice-ilegivel.'.format(exc), file=sys.stderr)
             return 2
     if source == 'trajeto':
+        try:
+            traj.camera_offset_s(datetime.now(timezone.utc).replace(tzinfo=None))  # valida DDPAI_CAMERA_UTC_OFFSET_S
+        except traj.CameraOffsetError as exc:
+            print('ERRO: {}'.format(exc), file=sys.stderr)
+            return 2
         print('Disco: {}\nAnalisando trajetórias da câmera para {}...'.format(disk, day), flush=True)
         trips, unreadable = discover_trajectory_trips(str(trajectories), day)
         warn_unreadable_trajectories(unreadable)
         if not trips:
             print('Nenhuma viagem detectada para essa data nas trajetórias.')
+            if args.fonte == 'auto' and gps.is_dir():
+                print('Dica: este disco também tem os arquivos GPS NMEA; tente --fonte gps para usá-los.')
             return 1
         print('\nViagens detectadas (horário local):')
         for index, group in enumerate(trips, 1):
@@ -401,7 +481,7 @@ def main():
             stats = builder.compute_trip_stats(traj.trip_points(group))
             print('  {}. {} → {} | {:.1f} km | {}'.format(
                 index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), stats['distance_km'],
-                'com vídeo' if trajectory_has_video(group, front) else 'sem vídeo'))
+                trajectory_video_label(group, rear, front)))
         print('Observação: trajetos parados ou muito curtos são excluídos.')
         items = trips
     else:

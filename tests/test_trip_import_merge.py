@@ -138,6 +138,90 @@ class FakeBuild:
         return self.rc
 
 
+class TimedBuild(FakeBuild):
+    """Like FakeBuild, but every trip carries a start_timestamp and duration (UTC, minutes)."""
+
+    def __init__(self, timed, rc=0):
+        super().__init__([trip_id for trip_id, _, _ in timed], rc)
+        self.timed = timed
+
+    def __call__(self, cmd, cwd=None, env=None):
+        self.calls.append(cmd)
+        out = Path(cmd[4])
+        (out / 'data').mkdir(parents=True, exist_ok=True)
+        trips = [trip(i, start_timestamp=start, duration_min=minutes) for i, start, minutes in self.timed]
+        (out / 'data/trips.json').write_text(json.dumps({'generated_at': 'new', 'trips': trips}))
+        (out / 'data/merge_report.txt').write_text(report(*self.trip_ids))
+        for i in self.trip_ids:
+            (out / 'merged_videos' / (i + '_rear.mp4')).write_bytes(b'v')
+        return 0
+
+
+class TestImportOverlap(unittest.TestCase):
+    """A day imported from NMEA and again from trajectories gets different ids for the same drive."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'data').mkdir()
+        self.tar = self.root / 'src' / '20261121090410_0060.git'
+        self.tar.parent.mkdir()
+        self.tar.write_bytes(b'x')
+        self.messages = []
+
+    def run_import(self, timed):
+        runner = TimedBuild(timed)
+        result = import_trips([str(self.tar)], '/rear', '/front', root=self.root, runner=runner,
+                              notify=self.messages.append)
+        self.assertEqual(result, 0)
+
+    def index(self):
+        return json.loads((self.root / 'data/trips.json').read_text())['trips']
+
+    def test_overlapping_old_trip_with_other_id_is_replaced_and_reported(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0), ('KEEP', '2026-11-21T20:00:00', 10.0)])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['KEEP', 'NEW'])
+        text = '\n'.join(self.messages)
+        self.assertIn('AVISO', text)
+        self.assertIn('OLD', text)
+        self.assertIn('merged_videos/OLD_rear.mp4', text)
+        self.assertNotIn('KEEP', text)
+        self.assertTrue((self.root / 'merged_videos' / 'OLD_rear.mp4').exists())  # videos are never deleted
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual(sorted(names[0][:4] for _, names in view), ['KEEP', 'KEEP', 'NEW_', 'NEW_'])
+
+    def test_adjacent_and_distant_trips_are_kept(self):
+        self.run_import([('A', '2026-11-21T12:00:00', 30.0), ('B', '2026-11-21T15:00:00', 10.0)])
+        self.messages.clear()
+        self.run_import([('N', '2026-11-21T12:30:00', 20.0)])   # starts exactly when A ends
+        self.assertEqual([t['id'] for t in self.index()], ['A', 'B', 'N'])
+        self.assertFalse([m for m in self.messages if 'substitu' in m.lower()], self.messages)
+
+    def test_old_trip_without_start_timestamp_is_never_removed(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        path = self.root / 'data/trips.json'
+        data = json.loads(path.read_text())
+        del data['trips'][0]['start_timestamp']
+        path.write_text(json.dumps(data))
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW', 'OLD'])
+
+    def test_same_id_is_replaced_without_a_notice(self):
+        self.run_import([('A', '2026-11-21T12:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T12:00:00', 31.0)])
+        self.assertEqual([(t['id'], t['duration_min']) for t in self.index()], [('A', 31.0)])
+        self.assertFalse([m for m in self.messages if 'substitu' in m.lower()], self.messages)
+
+    def test_timestamps_with_milliseconds_are_understood(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00.250000', 30.0)])
+        self.run_import([('NEW', '2026-11-21T12:10:00.5', 5.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW'])
+
+
 class TestImportTrips(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
