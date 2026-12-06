@@ -68,7 +68,7 @@ flowchart TD
     W --> S
     N["203gps/tar (if still present)"] --> C["check_clock: measure Z against NMEA"]
     G --> C
-    S --> A[assign camera_segment per point]
+    S --> A[build_video_sync with explicit calibration]
     C --> A
     A --> B["shared trip assembly (merge_videos, build_video_sync, stats, idle)"]
     B --> J[data/trips.json via trip_import merge]
