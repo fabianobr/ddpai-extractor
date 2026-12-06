@@ -37,7 +37,13 @@ Para outra data ou para processar todas sem perguntar:
 ```bash
 python3 -m src.processing.trip_import --data 2026-11-21 --todas
 python3 -m src.processing.trip_import --disco /caminho/do/disco
+python3 -m src.processing.trip_import --fonte gps   # força o GPS dos arquivos .git
 ```
+
+Por padrão (`--fonte auto`), as viagens vêm da trilha `DCIM/205trajectory` quando
+o disco a tem, o que permite listar também viagens cujo vídeo já foi sobrescrito
+pela câmera (abrem no painel como "Sem vídeo", só com mapa e linha do tempo). Use
+`--fonte trajeto` para exigir a trilha ou `--fonte gps` para usar só os `.git`.
 
 Viagens que atravessam a meia-noite são incluídas inteiras. A detecção usa GPS
 e descarta arquivos classificados como parados ou sem dados GPS. Depois, abra

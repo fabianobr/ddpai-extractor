@@ -13,7 +13,7 @@ Extracts GPS and trips from DDpai Z50 Pro dashcam archives into a JSON database 
 ./run.sh [port]             # static server with Range support, http://127.0.0.1:8765/web/ (default port 8765)
 python3 -m unittest discover -s tests -v   # test suite
 
-python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk
+python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk (prefers 205trajectory)
 ./watch.sh [--parallel]                    # macOS-only SD card watcher (see Input paths)
 ```
 
@@ -88,6 +88,8 @@ python3 -m src.processing.trip_import      # import trips of one day from a moun
 
 ```mermaid
 flowchart TD
+    T["205trajectory/*/seg_*.geojson.gz"] --> TB[build_from_trajectory: trips + clock check]
+    TB --> G
     A["*.git TAR archives (NMEA .gpx inside)"] --> B[parse_tar_filename + detect_trip_groups]
     B --> C["extract_gps_from_tar -> merge_gps_points (RMC speed/heading + GGA altitude)"]
     C --> D[validate_gps / validate_videos]
@@ -106,8 +108,10 @@ Trip id = UTC start of the first archive, `YYYYMMDDHHMMSS`. Input archives are n
 
 - `src/extraction/build_database.py` (main, run via `./build.sh`): NMEA parsing (`parse_rmc`, `parse_gga`, `extract_gps_from_nmea`), `detect_trip_groups` (splits on `GAP_THRESHOLD`, pre-filters parking files with `is_parking_file`), `detect_idle_segments`, `compute_trip_stats`, `merge_videos`, `main()` writes `data/trips.json` and `data/merge_report.txt`.
 - `src/extraction/build_database_parallel.py`: same pipeline, groups merged in a thread pool (up to 4 groups x 2 cameras); **imports from `build_database`**, so shared logic and constants live only there. Run via `./tools/build_parallel.sh` (same positional args as `build.sh`).
+- `src/extraction/trajectory.py`: reads the camera trajectory tracks (`read_trajectory`/`load_trajectories` drop invalid fixes, `group_trajectories` builds trips), `camera_offset_s`, `trip_id`, `select_videos` and `check_clock` (trajectory clock vs NMEA).
+- `src/extraction/build_from_trajectory.py` (`TRAJ_DIR TAR_DIR REAR FRONT OUT`): same outputs as `build.sh`, but trips come from the trajectory points; NMEA (if still on the card) only checks the clock. Trips without footage are kept (`video_status: no_videos`).
 - `src/extraction/video_timeline.py`: `build_video_sync`, estimates the GPS (UTC) vs camera-clock offset (median per-segment offset) and maps each GPS point to a second in each merged video, with a `confidence` (`high`/`medium`/`low`).
-- `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`. Runs `build.sh` on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced, others kept), backing up the old index to `working_data/backups/`.
+- `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`, `--fonte {auto,trajeto,gps}` (`auto` uses `trajeto` when `DCIM/205trajectory` exists, else `gps`; `find_disks` also accepts cards that only have `205trajectory`). Runs `build.sh` on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced, others kept), backing up the old index to `working_data/backups/`.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
@@ -124,6 +128,9 @@ Trip id = UTC start of the first archive, `YYYYMMDDHHMMSS`. Input archives are n
 
 - **Trip detection:** `GAP_THRESHOLD = 30*60` s between archives splits trips. Parking filter (`is_parking_file`): an archive is parked if distance < 0.6 km OR average speed < 3.0 km/h (unreadable archives are also classified as parked but reported as warnings by `trip_import`).
 - **GPS:** `$GPRMC` (speed, heading) + `$GPGGA` (altitude); knots x 1.852 = km/h; DDMM.MMMMM -> decimal degrees; timestamps UTC. Bad checksums/malformed sentences are skipped. Stale buffer residue (a fix whose date+time goes backwards or jumps forward > `MAX_FIX_FORWARD_JUMP_S` = 120 s) ends extraction for that file.
+- **Trajectory source (`205trajectory`):** the camera also writes `DCIM/205trajectory/<uuid>/seg_NNNNNN.geojson.gz` (FeatureCollection; LineString `coordinates` `[lon, lat, alt]`; parallel arrays `ts` epoch ms, `speed` km/h, `course`, `hdop`, `sat`). Invalid fix = `hdop >= 99` or `sat == 0`. It outlives the video, so trips can exist with no footage (`video_rear/front: null`, `video_status: no_videos`, `video_sync.status: unavailable`; the UI shows "Sem vídeo" and keeps map, timeline and chapters). Pieces within `GAP_THRESHOLD` are merged; parked pieces are dropped by the usual rule; trips under `MIN_TRAJECTORY_TRIP_KM` (2.0) are skipped.
+- **Trajectory clock:** despite `timeBase: UTC`, `ts` follows the camera clock plus the camera's time-zone offset, **not GPS time** (NMEA is a few tens of seconds off). `offset_s = point_timestamp - camera_time`; default is minus the host's local UTC offset (UTC-3 -> `10800`), overridable with env `DDPAI_CAMERA_UTC_OFFSET_S`. The trip id is the camera time of the first point. With NMEA overlap, `check_clock` searches shifts of -180..180 s (points above 10 km/h) and sets `confidence` (<= 3 s `high`, <= 10 s `medium`, else `low`); without overlap it is `medium`.
+- **`video_sync` extra fields (trajectory trips):** `clock_source: "trajectory"` and `clock_check: "nmea"` (clock measured against NMEA) or `"none"` (default offset used, unchecked), plus `clock_check_delta_s`. NMEA trips do not have them; the frontend ignores unknown fields.
 - **Idle segments:** `IDLE_SPEED_THRESHOLD = 0.5` km/h for at least `IDLE_DURATION_THRESHOLD = 300` s; stored per trip as `idle_segments` (start_index, end_index, duration_s, distance_km).
 - **Video merging (`merge_videos`):** ffmpeg concat. **Default is stream copy** (`use_stream_copy=True`, `-c:v copy -c:a copy`: lossless, original resolution/codec, I/O bound). Timeout is dynamic (`max(300, MB/10 + 120)` s), retried up to 2 times on timeout with +50% each. If stream copy fails (non-timeout error), it **falls back to libx264 re-encoding**: `scale=-2:OUTPUT_HEIGHT` (720), `VIDEO_CRF` 26, `VIDEO_PRESET` 'fast', AAC 128k, fixed 1800 s timeout. Constants live near the top of `build_database.py` (the parallel build uses them via import). Outputs `merged_videos/{trip_id}_rear.mp4` / `_front.mp4`.
 - **Trip JSON fields** (per entry in `trips[]`; top level also has `generated_at`): `id, label, date, duration_min, distance_km, max_speed, avg_speed, points, video_rear, video_front, video_status, video_notes, idle_segments, video_duration_s, start_timestamp, gps_points_count, video_duration_status, video_sync, sparse_timestamps`. Changing this schema requires matching changes in `web/`. Older JSON without `video_sync` falls back to linear interpolation in the frontend.
@@ -167,7 +174,7 @@ Python 3.6+ (standard library only), FFmpeg/ffprobe with libx264 (`ffmpeg -codec
 ```
 build.sh  run.sh  watch.sh        # entry points
 AGENTS.md  LOCAL_SETUP.md  README.md  LICENSE
-src/extraction/    build_database.py, build_database_parallel.py, video_timeline.py, ddpai_route_improved.py (reference)
+src/extraction/    build_database.py, build_database_parallel.py, build_from_trajectory.py, trajectory.py, video_timeline.py, ddpai_route_improved.py (reference)
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
 src/video/         merge_videos.py (legacy wrapper)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh
