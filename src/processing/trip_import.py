@@ -210,6 +210,9 @@ def _split_report(text, trip_ids):
             blocks[_MARKER.match(lines[start]).group(1)] = lines[start:end]
         return lines[:marks[0]], blocks
     firsts = [i for i, line in enumerate(lines) if _SECTION.match(line)]
+    if not firsts:
+        # Header only: the trips in this import have no video, so they have no block.
+        return lines, {}
     kinds = [_SECTION.match(lines[i]).group(1) for i in firsts]
     if len(firsts) != 2 * len(trip_ids) or kinds != ['REAR', 'FRONT'] * len(trip_ids):
         return None

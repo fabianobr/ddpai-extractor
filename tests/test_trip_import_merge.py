@@ -105,6 +105,15 @@ class TestMergeReports(unittest.TestCase):
         self.assertEqual(len(view), 4)
         self.assertIn('A_NEW_R.mp4', view[0][1])
 
+    def test_report_without_sections_merges_with_marked_old(self):
+        # A trip without video writes a header-only report: no TRIP marker and no sections.
+        merged = merge_reports(report('A', 'B'), ['A', 'B'], report(), ['C'], ['A', 'B', 'C'])
+        self.assertIsNotNone(merged)
+        self.assertTrue(merged.startswith(report()))
+        self.assertLess(merged.index('TRIP: A'), merged.index('TRIP: B'))
+        self.assertEqual(merged.count('TRIP: '), 2)
+        self.assertEqual([names[0][0] for _, names in refresh_view(merged)], ['A', 'A', 'B', 'B'])
+
     def test_unmappable_legacy_report_returns_none(self):
         # 3 sections for 2 trips and no markers: cannot tell which belongs to whom.
         text = report('A', with_marker=False) + '\n' + '\n'.join(sections('B', False)[:6])
@@ -139,8 +148,8 @@ class TestImportTrips(unittest.TestCase):
         self.tar.parent.mkdir()
         self.tar.write_bytes(b'x')
 
-    def run_import(self, ids, rc=0, **kwargs):
-        runner = FakeBuild(ids, rc)
+    def run_import(self, ids, rc=0, runner=None, **kwargs):
+        runner = runner or FakeBuild(ids, rc)
         kwargs.setdefault('notify', lambda message: None)
         result = import_trips([str(self.tar)], '/rear', '/front', root=self.root, runner=runner, **kwargs)
         return result, runner
@@ -207,9 +216,29 @@ class TestImportTrips(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(before, [(self.root / 'data' / n).read_text() for n in ('trips.json', 'merge_report.txt')])
 
+    def test_import_of_trip_without_video_keeps_old_report_sections(self):
+        self.run_import(['A1'])
+
+        class NoVideoBuild(FakeBuild):
+            def __call__(self, cmd, cwd=None, env=None):
+                out = Path(cmd[4])
+                (out / 'data').mkdir(parents=True, exist_ok=True)
+                (out / 'data/trips.json').write_text(json.dumps({'trips': [trip('B1', video_rear=None)]}))
+                (out / 'data/merge_report.txt').write_text(report())
+                return 0
+
+        messages = []
+        result, _ = self.run_import(['B1'], runner=NoVideoBuild(['B1']), notify=messages.append)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.index_ids(), ['A1', 'B1'])
+        self.assertFalse([m for m in messages if 'relat' in m.lower()], messages)
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:2] for _, names in view], ['A1', 'A1'])
+
     def test_unmappable_old_report_warns_but_index_is_merged(self):
         self.run_import(['A1'])
-        (self.root / 'data/merge_report.txt').write_text('VIDEO MERGE DEBUG REPORT\n')
+        # Truncated legacy report: one REAR section for A1, no marker, cannot be tied to the trip.
+        (self.root / 'data/merge_report.txt').write_text('VIDEO MERGE DEBUG REPORT\n' + '\n'.join(sections('A1', False)[:6]))
         messages = []
         result, _ = self.run_import(['B1'], notify=messages.append)
         self.assertEqual(result, 0)
