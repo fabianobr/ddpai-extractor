@@ -271,8 +271,12 @@ def _cameras(trip):
 
 
 def _is_drive(trip):
-    """Stops and footage-without-GPS entries are never duplicates of a drive from another source."""
     return trip.get('kind', 'trip') == 'trip'
+
+
+def _comparable(trip_a, trip_b):
+    """Drives are only duplicates of drives; stop/video entries only of stop/video entries."""
+    return _is_drive(trip_a) == _is_drive(trip_b)
 
 
 def _overlaps(trip_a, trip_b):
@@ -281,22 +285,31 @@ def _overlaps(trip_a, trip_b):
 
 
 def resolve_overlaps(old, new):
-    """``(superseded_old, rejected_new)`` for trips of `old` and `new` with other ids and overlapping windows.
+    """``(superseded_old, rejected_new)``: which old trips the new ones replace and which new ones are dropped.
 
-    The same drive imported from another GPS source gets a different id, so one copy must go.
-    The new copy wins, unless an overlapping old copy has video for more cameras: then the old
-    one is kept and the new one is rejected (re-importing after the camera overwrote the footage
-    must not lose the video). Trips without a usable window never overlap; touching windows do
-    not overlap either. Only drives are compared (``kind`` missing or ``trip``).
+    Video comes first. Same id: a new copy without any video never replaces an old one with video
+    (the camera overwrote the footage since). Other ids with overlapping windows (the same drive
+    from another GPS source, or the same stop/footage under another id): an old entry is replaced
+    only if every new entry overlapping it has video for at least as many cameras; otherwise it
+    stays and the overlapping new entries with fewer cameras are dropped. Drives are only compared
+    with drives, and stop/video entries only with stop/video entries (``kind``). Entries without
+    a usable window never overlap; touching windows do not overlap either.
     """
+    old_trips = (old or {}).get('trips', [])
+    old_by_id = {t['id']: t for t in old_trips}
     new_ids = {t['id'] for t in new['trips']}
-    candidates = [t for t in (old or {}).get('trips', []) if t['id'] not in new_ids and _is_drive(t)]
-    drives = [n for n in new['trips'] if _is_drive(n)]
-    rejected = [n for n in drives
-                if any(_overlaps(o, n) and _cameras(o) > _cameras(n) for o in candidates)]
-    rejected_ids = {t['id'] for t in rejected}
-    kept = [n for n in drives if n['id'] not in rejected_ids]
-    superseded = [o for o in candidates if any(_overlaps(o, n) for n in kept)]
+    rejected = [n for n in new['trips']
+                if n['id'] in old_by_id and _cameras(n) == 0 and _cameras(old_by_id[n['id']]) > 0]
+    candidates = [t for t in old_trips if t['id'] not in new_ids]
+    superseded = []
+    for o in candidates:
+        overlapping = [n for n in new['trips'] if _comparable(o, n) and _overlaps(o, n)]
+        if overlapping and all(_cameras(n) >= _cameras(o) for n in overlapping):
+            superseded.append(o)
+    superseded_ids = {t['id'] for t in superseded}
+    kept_old = [o for o in candidates if o['id'] not in superseded_ids]
+    rejected += [n for n in new['trips'] if n not in rejected
+                 and any(_comparable(o, n) and _overlaps(o, n) and _cameras(o) > _cameras(n) for o in kept_old)]
     return superseded, rejected
 
 
@@ -451,12 +464,21 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
         superseded, rejected = resolve_overlaps(old, new)
         if rejected:
             rejected_ids = {t['id'] for t in rejected}
+            superseded_ids = {t['id'] for t in superseded}
+            kept = sorted({o['id'] for o in old['trips'] if o['id'] not in superseded_ids
+                           for n in rejected if o['id'] == n['id'] or (_comparable(o, n) and _overlaps(o, n))})
             new = dict(new, trips=[t for t in new['trips'] if t['id'] not in rejected_ids])
             notify('AVISO: {} viagem(ns) desta importação não entrou(aram) no índice: o mesmo período já está lá '
                    'com vídeo de mais câmeras (provavelmente o mesmo trajeto, antes de a câmera sobrescrever as '
-                   'gravações): {}. Viagens mantidas: {}.'
-                   .format(len(rejected), _describe_superseded(rejected),
-                           ', '.join(sorted({o['id'] for o in old['trips'] for n in rejected if _overlaps(o, n)}))))
+                   'gravações): {}. Viagens mantidas: {}. Vídeos gerados para as descartadas continuam no disco '
+                   '(fora do índice); apague-os se não precisar.'
+                   .format(len(rejected), _describe_superseded(rejected), ', '.join(kept)))
+        old_by_id = {t['id']: t for t in (old or {}).get('trips', [])}
+        lost = [old_by_id[t['id']]['video_' + camera] for t in new['trips'] if t['id'] in old_by_id
+                for camera in ('front', 'rear') if old_by_id[t['id']].get('video_' + camera) and not t.get('video_' + camera)]
+        if lost:
+            notify('AVISO: a nova versão de viagem(ns) já importada(s) não tem vídeo de uma câmera que a anterior '
+                   'tinha. Esses arquivos continuam no disco, fora do índice: {}.'.format(', '.join(lost)))
         if superseded:
             dropped = {t['id'] for t in superseded}
             merged = merge_index(dict(old, trips=[t for t in old['trips'] if t['id'] not in dropped]), new)

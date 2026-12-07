@@ -219,5 +219,15 @@ class TestImportStops(StopsCase):
         self.assertEqual(trip_import.resolve_overlaps(new, dict(old, trips=[dict(old['trips'][0], id='T')])), ([], []))
 
 
+    def test_reimported_footage_entry_with_another_id_replaces_the_old_one(self):
+        # A 'video' entry's id is its first file, which changes once the camera overwrites it.
+        old = {'trips': [{'id': 'V1', 'kind': 'video', 'start_timestamp': '2026-01-01T13:00:00', 'duration_min': 3.0,
+                          'video_rear': 'a', 'video_front': 'b'}]}
+        new = {'trips': [{'id': 'V2', 'kind': 'video', 'start_timestamp': '2026-01-01T13:01:00', 'duration_min': 2.0,
+                          'video_rear': 'c', 'video_front': 'd'}]}
+        superseded, rejected = trip_import.resolve_overlaps(old, new)
+        self.assertEqual([t['id'] for t in superseded], ['V1'])
+        self.assertEqual(rejected, [])
+
 if __name__ == '__main__':
     unittest.main()

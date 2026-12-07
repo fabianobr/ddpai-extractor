@@ -251,6 +251,43 @@ class TestImportOverlap(unittest.TestCase):
         self.run_import([('LATER', '2026-11-21T20:00:00', 10.0)])
         self.assertIn('relatório de junção anterior', '\n'.join(self.messages))
 
+    def test_old_trip_stays_when_one_overlapping_new_copy_has_less_video(self):
+        # A (rear only) overlaps B (no video) and C (both cameras): replacing A would drop
+        # A's footage for B's period, so A stays, B is rejected and C comes in.
+        self.run_import([('A', '2026-11-21T10:00:00', 60.0)])
+        self.messages.clear()
+        self.run_import([('B', '2026-11-21T10:00:00', 20.0, {'video_rear': None}),
+                         ('C', '2026-11-21T10:30:00', 20.0, {'video_front': 'merged_videos/C_front.mp4'})])
+        self.assertEqual([t['id'] for t in self.index()], ['A', 'C'])
+        text = '\n'.join(self.messages)
+        self.assertIn('B', text)
+        self.assertNotIn('substituída', text)
+
+    def test_same_id_reimport_without_video_keeps_the_entry_with_video(self):
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0, {'video_rear': None})])
+        self.assertEqual([t['video_rear'] for t in self.index()], ['merged_videos/A_rear.mp4'])
+        self.assertIn('AVISO', '\n'.join(self.messages))
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:1] for _, names in view], ['A', 'A'])
+
+    def test_same_id_reimport_with_fewer_cameras_reports_the_video_left_on_disk(self):
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0, {'video_front': 'merged_videos/A_front.mp4'})])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0)])
+        self.assertIsNone(self.index()[0].get('video_front'))
+        self.assertIn('merged_videos/A_front.mp4', '\n'.join(self.messages))
+
+    def test_rejected_trip_videos_are_reported_as_left_on_disk(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0, {'video_front': 'merged_videos/OLD_front.mp4'})])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['OLD'])
+        text = '\n'.join(self.messages)
+        self.assertIn('merged_videos/NEW_rear.mp4', text)
+        self.assertIn('disco', text)
+
     def test_timestamps_with_milliseconds_are_understood(self):
         self.run_import([('OLD', '2026-11-21T12:00:00.250000', 30.0)])
         self.run_import([('NEW', '2026-11-21T12:10:00.5', 5.0)])
