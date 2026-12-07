@@ -3,7 +3,6 @@ import shutil
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from src.sharing import preview
@@ -76,7 +75,7 @@ class PreviewServerTest(unittest.TestCase):
         self.start_server(self.logged_in)
 
     def start_server(self, logged_in):
-        self.server = ThreadingHTTPServer(('127.0.0.1', 0), quiet_handler(self.shell, self.staging, logged_in))
+        self.server = preview.ThreadingHTTPServer(('127.0.0.1', 0), quiet_handler(self.shell, self.staging, logged_in))
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)

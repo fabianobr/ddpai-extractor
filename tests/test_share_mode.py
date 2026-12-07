@@ -84,6 +84,18 @@ class TestShareModeHtml(unittest.TestCase):
         self.assertIn('ShareMode.escapeHtml(span)', picker)
         self.assertIn('ShareMode.escapeHtml(quality.label)', picker)
 
+    def test_head_has_noindex_meta(self):
+        head = INDEX_HTML[:INDEX_HTML.index('</head>')]
+        self.assertIn('<meta name="robots" content="noindex, nofollow">', head)
+
+    def test_hashchange_reloads_when_landing_is_shown(self):
+        start = INDEX_HTML.index("addEventListener('hashchange'")
+        handler = INDEX_HTML[start:INDEX_HTML.index('async function init', start)]
+        self.assertIn('location.reload()', handler)
+        self.assertIn("'login-state'", handler)
+        self.assertIn("'missing-state'", handler)
+        self.assertLess(handler.index('location.reload()'), handler.index('if (!trips.length) return;'))
+
     def test_fetch_uses_manual_redirect(self):
         self.assertIn("redirect: 'manual'", INDEX_HTML)
 

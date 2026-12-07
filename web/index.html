@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
 <title>Diário de viagens</title>
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1740,6 +1741,8 @@ function wireControls() {
     });
     $('map-expand').addEventListener('click', toggleMapExpand);
     addEventListener('hashchange', () => {
+        // Telas cheias do modo compartilhado não reagem a hash: recarrega para o boot refazer a escolha.
+        if (SHARED && (!$('login-state').hidden || !$('missing-state').hidden)) { location.reload(); return; }
         if (!trips.length) return;
         let wanted = -1;
         if (SHARED) {

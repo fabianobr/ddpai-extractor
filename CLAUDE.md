@@ -127,7 +127,7 @@ Trip id = camera-clock time (local to the camera, not UTC) of the first archive 
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first). It refuses indexes that contain any trajectory trip (the NMEA archives and merge-report sections it needs are missing for them).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
 - `src/processing/merge_trips.py`, `src/video/merge_videos.py`, `src/extraction/ddpai_route_improved.py`: legacy/standalone, rarely used; `merge_trips.py` and `tools/debug_videos.sh` still contain hardcoded macOS paths.
-- `web/index.html` (UI, CSS and app logic), `web/trip-model.js` (pure trip/point model, also loaded by Node tests), `web/video-sync.js` (point <-> video-time mapping, linked-player helpers, confidence warning), `web/share-mode.js` (pure share-mode helpers, global `ShareMode`: hash parsing, boot plan, fetch outcome, asset URL allowlist, owner title, first entry), `web/share-config.js` (`window.SHARE_CONFIG = null;` in local mode; the published shell replaces it with `{mode: "share"}`).
+- `web/index.html` (UI, CSS and app logic), `web/trip-model.js` (pure trip/point model, also loaded by Node tests), `web/video-sync.js` (point <-> video-time mapping, linked-player helpers, confidence warning), `web/share-mode.js` (pure share-mode helpers, global `ShareMode`: hash parsing, boot plan, fetch outcome, asset URL allowlist, owner title, first entry, `escapeHtml`), `web/share-config.js` (`window.SHARE_CONFIG = null;` in local mode; the published shell replaces it with `{mode: "share"}`).
 
 ### Input paths
 
