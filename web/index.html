@@ -9,8 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Familjen+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous"></script>
 <script>
 /* Aplica o tema guardado antes da primeira pintura, para a página não piscar. */
 try { const saved = localStorage.getItem('theme'); if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved; } catch (e) { /* sem armazenamento: segue o tema do sistema */ }
@@ -1741,8 +1741,6 @@ function wireControls() {
     });
     $('map-expand').addEventListener('click', toggleMapExpand);
     addEventListener('hashchange', () => {
-        // Telas cheias do modo compartilhado não reagem a hash: recarrega para o boot refazer a escolha.
-        if (SHARED && (!$('login-state').hidden || !$('missing-state').hidden)) { location.reload(); return; }
         if (!trips.length) return;
         let wanted = -1;
         if (SHARED) {
@@ -1758,6 +1756,10 @@ function wireControls() {
 }
 
 async function init() {
+    if (SHARED) addEventListener('hashchange', () => {
+        // Telas cheias do modo compartilhado não reagem a hash: recarrega para o boot refazer a escolha.
+        if (!$('login-state').hidden || !$('missing-state').hidden) { location.reload(); return; }
+    });
     $('theme-toggle').addEventListener('click', toggleTheme);
     darkQuery.addEventListener('change', applyTheme);
     applyTheme();

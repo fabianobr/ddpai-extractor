@@ -88,13 +88,25 @@ class TestShareModeHtml(unittest.TestCase):
         head = INDEX_HTML[:INDEX_HTML.index('</head>')]
         self.assertIn('<meta name="robots" content="noindex, nofollow">', head)
 
-    def test_hashchange_reloads_when_landing_is_shown(self):
-        start = INDEX_HTML.index("addEventListener('hashchange'")
-        handler = INDEX_HTML[start:INDEX_HTML.index('async function init', start)]
+    def test_leaflet_tags_have_sri(self):
+        js = re.search(r'<script src="https://cdnjs\.cloudflare\.com/ajax/libs/leaflet/1\.9\.4/leaflet\.min\.js"([^>]*)></script>', INDEX_HTML)
+        self.assertIsNotNone(js)
+        self.assertIn('integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g=="', js.group(1))
+        self.assertIn('crossorigin="anonymous"', js.group(1))
+        css = re.search(r'<link [^>]*leaflet\.min\.css"([^>]*)>', INDEX_HTML)
+        self.assertIsNotNone(css)
+        self.assertIn('integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw=="', css.group(1))
+        self.assertIn('crossorigin="anonymous"', css.group(1))
+
+    def test_share_hashchange_registered_before_boot_returns(self):
+        body = INDEX_HTML[INDEX_HTML.index('async function init()'):]
+        body = body[:body.index('\ninit();')]
+        start = body.index("addEventListener('hashchange'")
+        for needle in ('showLoginState(', 'showMissingState(', 'return;'):
+            self.assertLess(start, body.index(needle), needle)
+        handler = body[start:body.index('\n    });', start)]
         self.assertIn('location.reload()', handler)
-        self.assertIn("'login-state'", handler)
-        self.assertIn("'missing-state'", handler)
-        self.assertLess(handler.index('location.reload()'), handler.index('if (!trips.length) return;'))
+        self.assertIn('SHARED', body[max(0, start - 60):start])
 
     def test_fetch_uses_manual_redirect(self):
         self.assertIn("redirect: 'manual'", INDEX_HTML)
