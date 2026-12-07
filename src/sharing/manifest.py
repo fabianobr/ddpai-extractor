@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from pathlib import Path
+
+CAMERAS = ('front', 'rear')
+VISIBILITIES = ('open', 'private')
+PREFIX = {'open': 'a', 'private': 'p'}
+
+
+class ManifestError(ValueError):
+    pass
+
+
+def new_share_id() -> str:
+    return secrets.token_urlsafe(16)[:22]
+
+
+def empty_manifest() -> dict:
+    return {'version': 1, 'entries': [], 'published': {}}
+
+
+def load_manifest(path: Path) -> dict:
+    try:
+        data = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return empty_manifest()
+    try:
+        manifest = json.loads(data)
+    except json.JSONDecodeError as e:
+        raise ManifestError(f'Erro ao ler manifesto em {path}: {e}')
+    if not isinstance(manifest, dict) or manifest.get('version') != 1:
+        raise ManifestError(f'Erro ao ler manifesto em {path}: versão inválida')
+    entries = manifest.get('entries', [])
+    if not isinstance(entries, list):
+        raise ManifestError(f'Erro ao ler manifesto em {path}: entradas inválidas')
+    trip_ids = set()
+    share_ids = set()
+    for entry in entries:
+        required_keys = {'trip_id', 'share_id', 'visibility', 'cameras', 'title'}
+        if not isinstance(entry, dict) or not required_keys.issubset(entry.keys()):
+            raise ManifestError(f'Erro ao ler manifesto em {path}: entrada inválida')
+        if entry['visibility'] not in VISIBILITIES:
+            raise ManifestError(f'Erro ao ler manifesto em {path}: visibilidade inválida')
+        if not isinstance(entry['cameras'], list):
+            raise ManifestError(f'Erro ao ler manifesto em {path}: câmera inválida')
+        for camera in entry['cameras']:
+            if camera not in CAMERAS:
+                raise ManifestError(f'Erro ao ler manifesto em {path}: câmera inválida')
+        if entry['trip_id'] in trip_ids:
+            raise ManifestError(f'Erro ao ler manifesto em {path}: trip_id duplicado')
+        if entry['share_id'] in share_ids:
+            raise ManifestError(f'Erro ao ler manifesto em {path}: share_id duplicado')
+        trip_ids.add(entry['trip_id'])
+        share_ids.add(entry['share_id'])
+    return manifest
+
+
+def save_manifest(path: Path, manifest: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + '.tmp')
+    try:
+        with open(temp_path, 'w', encoding='utf-8') as f:
+            json.dump(manifest, f, indent=2, ensure_ascii=False)
+        os.replace(temp_path, path)
+    except Exception:
+        if temp_path.exists():
+            temp_path.unlink()
+        raise
+
+
+def find_entry(manifest: dict, trip_id: str) -> dict | None:
+    for entry in manifest['entries']:
+        if entry['trip_id'] == trip_id:
+            return entry
+    return None
+
+
+def add_entry(manifest: dict, trip: dict, visibility: str, cameras: list[str], title: str | None = None) -> dict:
+    trip_id = str(trip['id'])
+    if find_entry(manifest, trip_id):
+        raise ManifestError('Viagem já adicionada')
+    if visibility not in VISIBILITIES:
+        raise ManifestError('Visibilidade inválida')
+    for camera in cameras:
+        if camera not in CAMERAS:
+            raise ManifestError('Câmera inválida')
+        if not trip.get(f'video_{camera}'):
+            raise ManifestError('Vídeo ausente para câmera')
+    share_id = new_share_id()
+    entry = {
+        'trip_id': trip_id,
+        'share_id': share_id,
+        'visibility': visibility,
+        'cameras': list(cameras),
+        'title': title,
+    }
+    manifest['entries'].append(entry)
+    return entry
+
+
+def update_entry(manifest: dict, trip: dict, visibility: str | None = None, cameras: list[str] | None = None, title: str | None = None) -> dict:
+    trip_id = str(trip['id'])
+    entry = find_entry(manifest, trip_id)
+    if not entry:
+        raise ManifestError('Viagem não encontrada')
+    if visibility is not None and visibility not in VISIBILITIES:
+        raise ManifestError('Visibilidade inválida')
+    if cameras is not None:
+        for camera in cameras:
+            if camera not in CAMERAS:
+                raise ManifestError('Câmera inválida')
+            if not trip.get(f'video_{camera}'):
+                raise ManifestError('Vídeo ausente para câmera')
+    old_visibility = entry['visibility']
+    if visibility is not None and visibility != old_visibility:
+        entry['share_id'] = new_share_id()
+        entry['visibility'] = visibility
+    if cameras is not None:
+        entry['cameras'] = list(cameras)
+    if title is not None:
+        entry['title'] = title
+    return entry
+
+
+def remove_entry(manifest: dict, trip_id: str) -> dict:
+    entry = find_entry(manifest, trip_id)
+    if not entry:
+        raise ManifestError('Viagem não encontrada')
+    manifest['entries'].remove(entry)
+    return manifest
