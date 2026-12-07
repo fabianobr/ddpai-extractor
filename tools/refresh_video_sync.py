@@ -54,6 +54,12 @@ def main():
         parser.error('GPS, rear or front directory missing')
     database = Path(args.database)
     data = json.loads(database.read_text(encoding='utf-8'))
+    # Trajectory trips have no NMEA groups or legacy merge-report sections to rebuild from.
+    trajectory = [trip['id'] for trip in data['trips']
+                  if (trip.get('video_sync') or {}).get('clock_source') == 'trajectory']
+    if trajectory:
+        raise SystemExit('O índice tem viagens importadas pela trajetória, que esta ferramenta não sabe '
+                         'recalcular: ' + ', '.join(trajectory))
     builder.VIDEO_DIR_REAR = str(rear)
     builder.VIDEO_DIR_FRONT = str(front)
     # Membership must match the trips that were already imported and merged. Archives that

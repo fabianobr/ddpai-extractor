@@ -1478,6 +1478,9 @@ function copyCurrentCoordinate() {
 /* ---------- qualidade dos dados ---------- */
 function qualityFor(trip) {
     const sync = trip.video_sync;
+    if (!TripModel.tripHasVideo(trip)) {
+        return {label: 'Sem vídeo', tone: 'none', tip: 'Esta viagem não tem arquivo de vídeo (por exemplo, a câmera já sobrescreveu a gravação). Só o trajeto de GPS está disponível.'};
+    }
     if (!sync || sync.status === 'unavailable') {
         return {label: 'Sem sincronização fina', tone: 'none', tip: 'Posição estimada pela duração do vídeo.'};
     }
@@ -1499,6 +1502,7 @@ function renderTechDetails(trip) {
         ['Observações', trip.video_notes || 'nenhuma'],
         ['Pontos de GPS', formatNumber(trip.points.length)],
         ['Duração do vídeo', trip.video_duration_s ? `${formatElapsed(trip.video_duration_s)} (GPS: ${formatElapsed(trip.duration_min * 60)})` : 'não informada'],
+        ['Fonte do relógio', !sync ? 'não informada' : sync.clock_source === 'trajectory' ? `trajeto da câmera, conferência com o NMEA: ${sync.clock_check === 'nmea' ? 'feita' : 'não feita'}` : 'GPS (NMEA)'],
         ['Calibração do relógio', sync ? `confiança ${sync.confidence || 'não informada'}, variação típica de ${Number.isFinite(sync.offset_typical_spread_s) ? formatNumber(sync.offset_typical_spread_s, 1) + ' s' : 'não informada'}` : 'sem calibração']
     ];
     const list = document.createElement('dl');

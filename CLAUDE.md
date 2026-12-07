@@ -13,7 +13,7 @@ Extracts GPS and trips from DDpai Z50 Pro dashcam archives into a JSON database 
 ./run.sh [port]             # static server with Range support, http://127.0.0.1:8765/web/ (default port 8765)
 python3 -m unittest discover -s tests -v   # test suite
 
-python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk
+python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk (prefers 205trajectory)
 ./watch.sh [--parallel]                    # macOS-only SD card watcher (see Input paths)
 ```
 
@@ -88,6 +88,8 @@ python3 -m src.processing.trip_import      # import trips of one day from a moun
 
 ```mermaid
 flowchart TD
+    T["205trajectory/*/seg_*.geojson.gz"] --> TB[build_from_trajectory: trips + clock check]
+    TB --> G
     A["*.git TAR archives (NMEA .gpx inside)"] --> B[parse_tar_filename + detect_trip_groups]
     B --> C["extract_gps_from_tar -> merge_gps_points (RMC speed/heading + GGA altitude)"]
     C --> D[validate_gps / validate_videos]
@@ -100,16 +102,18 @@ flowchart TD
     H --> I
 ```
 
-Trip id = UTC start of the first archive, `YYYYMMDDHHMMSS`. Input archives are named `YYYYMMDDHHMMSS_DURATION_SECONDS.git`.
+Trip id = camera-clock time (local to the camera, not UTC) of the first archive (NMEA source) or of the first trajectory point (trajectory source), `YYYYMMDDHHMMSS`; the same drive imported from the two sources can therefore get different ids. Input archives are named `YYYYMMDDHHMMSS_DURATION_SECONDS.git` (camera clock).
 
 ### Code map
 
 - `src/extraction/build_database.py` (main, run via `./build.sh`): NMEA parsing (`parse_rmc`, `parse_gga`, `extract_gps_from_nmea`), `detect_trip_groups` (splits on `GAP_THRESHOLD`, pre-filters parking files with `is_parking_file`), `detect_idle_segments`, `compute_trip_stats`, `merge_videos`, `main()` writes `data/trips.json` and `data/merge_report.txt`.
 - `src/extraction/build_database_parallel.py`: same pipeline, groups merged in a thread pool (up to 4 groups x 2 cameras); **imports from `build_database`**, so shared logic and constants live only there. Run via `./tools/build_parallel.sh` (same positional args as `build.sh`).
+- `src/extraction/trajectory.py`: reads the camera trajectory tracks (`read_trajectory`/`load_trajectories` drop invalid fixes, `group_trajectories` builds trips), `camera_offset_s`, `trip_id`, `select_videos` and `check_clock` (trajectory clock vs NMEA).
+- `src/extraction/build_from_trajectory.py` (`TRAJ_DIR TAR_DIR REAR FRONT OUT`): same outputs as `build.sh`, but trips come from the trajectory points; NMEA (if still on the card) only checks the clock. Trips without footage are kept (`video_status: no_videos`).
 - `src/extraction/video_timeline.py`: `build_video_sync`, estimates the GPS (UTC) vs camera-clock offset (median per-segment offset) and maps each GPS point to a second in each merged video, with a `confidence` (`high`/`medium`/`low`).
-- `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`. Runs `build.sh` on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced, others kept), backing up the old index to `working_data/backups/`.
+- `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar` or `DCIM/205trajectory`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`, `--fonte {auto,trajeto,gps}` (`auto` uses `trajeto` when `DCIM/205trajectory` exists, else `gps`; `find_disks` also accepts cards that only have `205trajectory`). Runs `build.sh` (`gps`) or `python3 -m src.extraction.build_from_trajectory` (`trajeto`; NMEA dir `DCIM/203gps/tar` if present, else `-`) on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced; an old trip with another id whose `[start_timestamp, +duration_min]` overlaps a new one is also replaced, with a warning listing its id and video files, which are never deleted; others kept; trips without `start_timestamp` are never removed), backing up the old index to `working_data/backups/`.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
-- `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first).
+- `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first). It refuses indexes that contain any trajectory trip (the NMEA archives and merge-report sections it needs are missing for them).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
 - `src/processing/merge_trips.py`, `src/video/merge_videos.py`, `src/extraction/ddpai_route_improved.py`: legacy/standalone, rarely used; `merge_trips.py` and `tools/debug_videos.sh` still contain hardcoded macOS paths.
 - `web/index.html` (UI, CSS and app logic), `web/trip-model.js` (pure trip/point model, also loaded by Node tests), `web/video-sync.js` (point <-> video-time mapping, linked-player helpers, confidence warning).
@@ -124,6 +128,9 @@ Trip id = UTC start of the first archive, `YYYYMMDDHHMMSS`. Input archives are n
 
 - **Trip detection:** `GAP_THRESHOLD = 30*60` s between archives splits trips. Parking filter (`is_parking_file`): an archive is parked if distance < 0.6 km OR average speed < 3.0 km/h (unreadable archives are also classified as parked but reported as warnings by `trip_import`).
 - **GPS:** `$GPRMC` (speed, heading) + `$GPGGA` (altitude); knots x 1.852 = km/h; DDMM.MMMMM -> decimal degrees; timestamps UTC. Bad checksums/malformed sentences are skipped. Stale buffer residue (a fix whose date+time goes backwards or jumps forward > `MAX_FIX_FORWARD_JUMP_S` = 120 s) ends extraction for that file.
+- **Trajectory source (`205trajectory`):** the camera also writes `DCIM/205trajectory/<uuid>/seg_NNNNNN.geojson.gz` (FeatureCollection; LineString `coordinates` `[lon, lat, alt]`; parallel arrays `ts` epoch ms, `speed` km/h, `course`, `hdop`, `sat`). Invalid fix = `hdop >= 99` or `sat == 0`. It outlives the video, so trips can exist with no footage (`video_rear/front: null`, `video_status: no_videos`, `video_sync.status: unavailable`; the UI shows "Sem vídeo" and keeps map, timeline and chapters). Each camera is merged in full (no `min(rear, front)` truncation) and a single camera with footage is still merged (`video_status` `no_front`/`no_rear`, the other path `null`); NMEA trips keep the old behaviour. The import listing says `com vídeo`, `só dianteira`, `só traseira` or `sem vídeo`. Pieces within `GAP_THRESHOLD` are merged; parked pieces are dropped by the usual rule; trips under `MIN_TRAJECTORY_TRIP_KM` (2.0) are skipped.
+- **Trajectory clock:** despite `timeBase: UTC`, `ts` follows the camera clock plus the camera's time-zone offset, **not GPS time** (NMEA is a few tens of seconds off). `offset_s = point_timestamp - camera_time`; default is minus the host's local UTC offset (UTC-3 -> `10800`), overridable with env `DDPAI_CAMERA_UTC_OFFSET_S` (seconds; an invalid value is a clear error, exit 2). The trip id is the camera time of the first point with the default offset. With NMEA overlap, `check_clock` searches shifts of -180..180 s (points above 10 km/h) and sets `confidence` (<= 3 s `high`, <= 10 s `medium`, else `low`); without overlap it is `medium`. The `.git` archives are first searched in the trip's camera window and, if that finds no measurement (default offset wrong), in a window of +-1 day; when the clock is measured, the videos are selected with the measured offset.
+- **`video_sync` extra fields (trajectory trips):** `clock_source: "trajectory"` and `clock_check: "nmea"` (clock measured against NMEA) or `"none"` (default offset used, unchecked), and `clock_check_delta_s` (measured minus default offset, seconds; `null` when `none`). NMEA trips do not have them; the frontend ignores unknown fields.
 - **Idle segments:** `IDLE_SPEED_THRESHOLD = 0.5` km/h for at least `IDLE_DURATION_THRESHOLD = 300` s; stored per trip as `idle_segments` (start_index, end_index, duration_s, distance_km).
 - **Video merging (`merge_videos`):** ffmpeg concat. **Default is stream copy** (`use_stream_copy=True`, `-c:v copy -c:a copy`: lossless, original resolution/codec, I/O bound). Timeout is dynamic (`max(300, MB/10 + 120)` s), retried up to 2 times on timeout with +50% each. If stream copy fails (non-timeout error), it **falls back to libx264 re-encoding**: `scale=-2:OUTPUT_HEIGHT` (720), `VIDEO_CRF` 26, `VIDEO_PRESET` 'fast', AAC 128k, fixed 1800 s timeout. Constants live near the top of `build_database.py` (the parallel build uses them via import). Outputs `merged_videos/{trip_id}_rear.mp4` / `_front.mp4`.
 - **Trip JSON fields** (per entry in `trips[]`; top level also has `generated_at`): `id, label, date, duration_min, distance_km, max_speed, avg_speed, points, video_rear, video_front, video_status, video_notes, idle_segments, video_duration_s, start_timestamp, gps_points_count, video_duration_status, video_sync, sparse_timestamps`. Changing this schema requires matching changes in `web/`. Older JSON without `video_sync` falls back to linear interpolation in the frontend.
@@ -136,6 +143,7 @@ Trip detail screen ("Estúdio de viagem", redesign option C "Diário de viagens"
 - Opens the trip of `#viagem-<id>` (or the latest); the hash is kept in sync (`replaceState`).
 - Layout: video stage + Leaflet map + chapters list; chapters include stops, max speed, climbs/descents and "Sem vídeo" gaps. Speed/altitude are shown in an SVG metro-line timeline where the route segment is selectable (drag handles; export the selection as GPX/KML, geometry only).
 - One transport with real clock time controls everything. Lock button "Câmeras juntas" (default: both cameras follow play/pause/seek) / "Câmeras separadas". One main camera with the other as picture-in-picture (or side by side); swap with `C`.
+- A trip without any video shows "Viagem sem vídeo" instead of the stage (transport disabled, map/timeline/chapters kept). A trip with one camera only (one of `video_front`/`video_rear` is `null`) plays that camera as the main one; the other box says "Sem vídeo desta câmera", and swap and side-by-side are disabled.
 - Cameras without footage for a GPS point show a "Sem gravação" note; GPS is the source of truth and the map stays interactive. `video_sync.confidence` of `medium`/`low` shows a warning.
 - Map tiles: OpenStreetMap, filtered by the per-theme CSS token `--tile-filter` (light/dark follows `prefers-color-scheme`).
 - Keyboard shortcuts (ignored in text fields): Space/K play-pause, J/L or arrows +-10 s (Shift: 60 s), I/O mark start/end of selection, M expand map, C swap main camera, Esc close popovers.
@@ -167,7 +175,7 @@ Python 3.6+ (standard library only), FFmpeg/ffprobe with libx264 (`ffmpeg -codec
 ```
 build.sh  run.sh  watch.sh        # entry points
 AGENTS.md  LOCAL_SETUP.md  README.md  LICENSE
-src/extraction/    build_database.py, build_database_parallel.py, video_timeline.py, ddpai_route_improved.py (reference)
+src/extraction/    build_database.py, build_database_parallel.py, build_from_trajectory.py, trajectory.py, video_timeline.py, ddpai_route_improved.py (reference)
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
 src/video/         merge_videos.py (legacy wrapper)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh

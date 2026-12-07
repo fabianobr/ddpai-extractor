@@ -256,6 +256,11 @@
     const CLIMB_MIN_M = 250;
     const GAP_MIN_SECONDS = 30;
 
+    // A viagem tem arquivo de vídeo de alguma câmera? Falso quando as gravações já foram sobrescritas (só trilha de GPS).
+    function tripHasVideo(trip) {
+        return Boolean(trip) && Boolean(trip.video_front || trip.video_rear);
+    }
+
     // Há mapeamento fino ponto -> vídeo? Falso sem video_sync ou com status 'unavailable'.
     function hasFineSync(trip) {
         const sync = trip && trip.video_sync;
@@ -434,6 +439,7 @@
         buildKml,
         cameraGaps,
         hasFineSync,
+        tripHasVideo,
         nudgeIndex,
         deriveChapters
     };

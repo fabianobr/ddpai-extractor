@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Trajectory GPS source: trips are built from `DCIM/205trajectory` (`src/extraction/trajectory.py`,
+  `src/extraction/build_from_trajectory.py`), including trips whose video was already overwritten
+- `trip_import --fonte {auto,trajeto,gps}` (`auto` prefers `205trajectory`); disk detection accepts
+  cards that only have `205trajectory`
+- `video_sync.clock_source` / `clock_check` fields; the trajectory clock is checked against NMEA when available
+- Dashboard: trips without video show a "Sem vídeo" quality pill and the clock source in the technical details
+  (`TripModel.tripHasVideo`)
+
 ## [0.6.0] - 2026-11-22
 
 ### Changed

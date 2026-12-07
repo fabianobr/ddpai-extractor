@@ -1,0 +1,156 @@
+"""Build ``data/trips.json`` from the camera's own GPS tracks (``DCIM/205trajectory``).
+
+Usage: ``python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT``
+(``TAR_DIR`` may be ``-`` for none). The NMEA ``.git`` archives in ``TAR_DIR`` are only used to
+check the trajectory clock; the trips themselves come from the trajectory points.
+``build`` takes explicit paths and never uses the ``sys.argv`` globals of ``build_database``.
+"""
+import glob
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+from src.extraction import build_database as bd
+from src.extraction.trajectory import (CameraOffsetError, camera_offset_s, check_clock, group_trajectories,
+                                       load_trajectories, select_videos, trip_id, trip_points)
+
+CLOCK_WIDE_WINDOW = timedelta(days=1)       # archive search margin when the default offset may be wrong
+CLOCK_UTC_MARGIN = timedelta(minutes=5)    # NMEA points kept around the trip (true UTC time)
+
+
+def _nmea_points(tar_dir, start_cam, end_cam, unreadable, utc_range, cache):
+    """GPS points of the ``.git`` archives whose camera-clock window overlaps ``[start_cam, end_cam]``.
+
+    Only archives with at least one point inside ``utc_range`` (UTC, the trip plus a margin) are
+    used, and they are used whole: clipping one would make its first fixes look late and skew the
+    clock calibration. ``cache`` maps an archive path to its parsed points so each archive is
+    read, and its errors reported, once.
+    """
+    points = []
+    if not tar_dir:
+        return points
+    first_utc, last_utc = utc_range
+    for path in sorted(glob.glob(os.path.join(tar_dir, '*.git'))):
+        start, duration = bd.parse_tar_filename(path)
+        if start is None or not (start <= end_cam and start + timedelta(seconds=duration) > start_cam):
+            continue
+        if path not in cache:
+            errors = []
+            cache[path] = bd.extract_gps_from_tar(path, errors=errors)
+            unreadable.extend(errors)
+        if any(first_utc <= p['timestamp'] <= last_utc for p in cache[path]):
+            points.extend(cache[path])
+    return sorted(points, key=lambda point: point['timestamp'])
+
+
+def _warn_unreadable(title, errors):
+    if errors:
+        print("AVISO: %s (%d):" % (title, len(errors)))
+        for path, error in errors:
+            print("  %s: %s: %s" % (path, type(error).__name__, error))
+
+
+def _camera_window(points, offset):
+    """Camera-clock ``(start, end)`` of the trip for a given offset."""
+    return (points[0]['timestamp'] - timedelta(seconds=offset),
+            points[-1]['timestamp'] - timedelta(seconds=offset))
+
+
+def build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
+    """Write ``OUT/data/trips.json``, the merge report and merged videos.
+
+    Returns 0, 1 without trips, or 2 when ``DDPAI_CAMERA_UTC_OFFSET_S`` is invalid.
+    """
+    try:
+        return _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir)
+    except CameraOffsetError as error:
+        print("ERRO: %s" % error, file=sys.stderr)
+        return 2
+
+
+def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
+    if tar_dir == '-':
+        tar_dir = None
+    merged_dir = os.path.join(out_dir, 'merged_videos')
+    report_file = os.path.join(out_dir, 'data', 'merge_report.txt')
+    report_lines = ["VIDEO MERGE DEBUG REPORT", "=" * 80,
+                    f"Generated: {datetime.now(timezone.utc).isoformat()}",
+                    f"Trajectory Directory: {traj_dir}",
+                    f"TAR Directory: {tar_dir}",
+                    f"Rear Videos: {rear_dir}",
+                    f"Front Videos: {front_dir}",
+                    f"Output Directory: {out_dir}",
+                    "=" * 80]
+
+    print("Lendo trajetórias de %s ..." % traj_dir)
+    trajectory_errors = []
+    groups = group_trajectories(load_trajectories(traj_dir, errors=trajectory_errors))
+    _warn_unreadable("segmentos de trajetória ilegíveis", trajectory_errors)
+    print("  %d viagem(ns) detectada(s)" % len(groups))
+
+    os.makedirs(merged_dir, exist_ok=True)
+    merge_info = []
+    unreadable_tars = []
+    archive_cache = {}
+    trips = []
+    for group in groups:
+        points = trip_points(group)
+        offset = camera_offset_s(points[0]['timestamp'])
+        start_cam, end_cam = _camera_window(points, offset)
+        group_id = trip_id(points)
+        utc_range = (points[0]['timestamp'] - CLOCK_UTC_MARGIN, points[-1]['timestamp'] + CLOCK_UTC_MARGIN)
+
+        nmea = _nmea_points(tar_dir, start_cam, end_cam, unreadable_tars, utc_range, archive_cache)
+        calibration = check_clock(points, nmea, offset)
+        if calibration['clock_check'] != 'nmea' and tar_dir:
+            # The default offset may be wrong (host zone differs from the camera zone), which would
+            # hide the right archives: search a wide window and let check_clock measure it.
+            nmea = _nmea_points(tar_dir, start_cam - CLOCK_WIDE_WINDOW, end_cam + CLOCK_WIDE_WINDOW,
+                                unreadable_tars, utc_range, archive_cache)
+            calibration = check_clock(points, nmea, offset)
+        if calibration['clock_check'] == 'nmea':
+            start_cam, end_cam = _camera_window(points, calibration['offset_s'])
+        rear = select_videos(rear_dir, start_cam, end_cam)
+        front = select_videos(front_dir, start_cam, end_cam)
+
+        trip = bd.assemble_trip(group_id, points, rear, front, merged_dir, merge_info,
+                                calibration=calibration)
+        if trip is None:
+            report_lines.append(f"\nGROUP: {group_id} - SKIPPED (GPS validation failed)")
+            for err in bd.validate_gps(points):
+                report_lines.append(f"  • {err}")
+            continue
+        trip['video_sync']['clock_source'] = 'trajectory'
+        trip['video_sync']['clock_check'] = calibration['clock_check']
+        trip['video_sync']['clock_check_delta_s'] = calibration['clock_check_delta_s']
+        trips.append(trip)
+        print("Viagem %s: %.1f km, %d vídeo(s) dianteiro(s), %d traseiro(s), relógio %s"
+              % (group_id, trip['distance_km'], len(front), len(rear), calibration['confidence']))
+
+    _warn_unreadable("arquivos .git ilegíveis", unreadable_tars)
+    if not trips:
+        print("Nenhuma viagem válida encontrada.")
+        return 1
+
+    output_json = os.path.join(out_dir, 'data', 'trips.json')
+    os.makedirs(os.path.dirname(output_json), exist_ok=True)
+    with open(output_json, 'w') as handle:
+        json.dump({'generated_at': datetime.now(timezone.utc).isoformat(), 'trips': trips}, handle)
+    report_lines.extend(merge_info)
+    bd.save_merge_report(report_file, report_lines)
+    print("Banco de dados gravado: %s (%d viagem(ns))" % (output_json, len(trips)))
+    return 0
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 5:
+        print("Uso: python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT "
+              "(TAR_DIR pode ser '-')")
+        return 2
+    return build(*args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

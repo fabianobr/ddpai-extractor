@@ -51,3 +51,20 @@ class TestWriteIndexAtomic(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRefusesTrajectoryTrips(unittest.TestCase):
+    def test_index_with_a_trajectory_trip_is_refused_explicitly(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            disk = Path(folder) / 'disk'
+            for sub in ('DCIM/203gps/tar', 'DCIM/200video/rear', 'DCIM/200video/front'):
+                (disk / sub).mkdir(parents=True)
+            database = Path(folder) / 'trips.json'
+            database.write_text(json.dumps({'trips': [
+                {'id': '20260101100000', 'video_sync': {'clock_source': 'trajectory'}}]}))
+            argv = ['refresh_video_sync', '--disco', str(disk), '--database', str(database)]
+            with mock.patch('sys.argv', argv), self.assertRaises(SystemExit) as raised:
+                refresh.main()
+        self.assertIn('trajet', str(raised.exception.code).lower())
+        self.assertIn('20260101100000', str(raised.exception.code))
