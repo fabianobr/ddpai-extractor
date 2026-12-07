@@ -39,7 +39,7 @@ def load_trips(path: Path) -> List[Dict[str, Any]]:
         raise CliError('Não foi possível ler o índice {}: {}'.format(path, exc))
     if not isinstance(data, dict) or not isinstance(data.get('trips'), list):
         raise CliError('Índice {} com formato inesperado (esperado objeto com lista "trips").'.format(path))
-    return data['trips']
+    return [trip for trip in data['trips'] if isinstance(trip, dict)]
 
 
 def find_trip(trips: List[Dict[str, Any]], trip_id: str) -> Dict[str, Any]:
@@ -97,9 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
     def add_entry_options(p: argparse.ArgumentParser, required_visibility: bool) -> None:
         group = p.add_mutually_exclusive_group(required=required_visibility)
         group.add_argument('--aberta', dest='visibilidade', action='store_const', const='open',
-                           help='link público listado na página inicial')
+                           help='qualquer pessoa com o link vê, sem login; não aparece em listas públicas')
         group.add_argument('--privada', dest='visibilidade', action='store_const', const='private',
-                           help='só quem tem o link vê')
+                           help='só amigos convidados, depois de entrar')
         p.add_argument('--cameras', type=camera_list, metavar='LISTA',
                        help='câmeras a compartilhar: dianteira, traseira ou dianteira,traseira')
         p.add_argument('--titulo', metavar='TEXTO', help='título mostrado ao compartilhar')
@@ -132,15 +132,21 @@ def cmd_listar(args, paths, out) -> int:
     for number, trip in enumerate(ordered, 1):
         trip_id = str(trip.get('id'))
         cameras = ', '.join(CAMERA_LABELS[c] for c in cameras_with_video(trip)) or 'sem vídeo'
+        distance = trip.get('distance_km')
         print('{:>3}  {}  {:<13}  {}  {:>7} km  {}  {}'.format(
             number,
             trip_id,
             KIND_LABELS.get(trip.get('kind') or 'trip', str(trip.get('kind'))),
             trip.get('date', '?'),
-            trip.get('distance_km', '?'),
+            '—' if distance is None else distance,
             cameras,
             state.get(trip_id, '—'),
         ), file=out)
+    in_index = {str(t.get('id')) for t in trips}
+    for entry in manifest['entries']:
+        if entry['trip_id'] not in in_index:
+            print('{}  {}  no manifesto, mas fora do índice (use remover)'.format(
+                entry['trip_id'], VISIBILITY_LABELS[entry['visibility']]), file=out)
     return 0
 
 

@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import List, Tuple
 
 from src.extraction.build_database import OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
 
-TRANSCODE_VERSION = 1
+TRANSCODE_VERSION = 2
 DURATION_TOLERANCE_S = 1.0
 
 
@@ -26,14 +27,17 @@ def cache_key(src: Path) -> str:
 
 def transcode_command(src: Path, dst: Path) -> List[str]:
     cmd = [
-        'ffmpeg', '-y', '-i', str(src),
+        'ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-nostats', '-y', '-i', str(src),
         '-map', '0:v:0',
         '-an',
         '-c:v', 'libx264',
         '-crf', str(VIDEO_CRF),
         '-preset', VIDEO_PRESET,
-        '-vf', f'scale=-2:{OUTPUT_HEIGHT}',
+        '-vf', f'scale=-2:{OUTPUT_HEIGHT}:out_range=tv',
         '-pix_fmt', 'yuv420p',
+        '-color_range', 'tv',
+        # libx264 omits the VUI range flag for limited range, so ffprobe reports "unknown"; tag it explicitly
+        '-bsf:v', 'h264_metadata=video_full_range_flag=0',
         '-movflags', '+faststart',
         '-f', 'mp4',
         str(dst)
@@ -45,8 +49,15 @@ def probe_duration(path: Path, runner=subprocess.run) -> float:
     cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(path)]
     result = runner(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if result.returncode != 0:
-        raise TranscodeError('Failed to probe duration: {}'.format(result.stderr.strip()))
-    return float(result.stdout.strip())
+        raise TranscodeError('Não foi possível medir a duração de {}: {}'.format(path, result.stderr.strip()))
+    text = result.stdout.strip()
+    try:
+        duration = float(text)
+    except ValueError:
+        duration = float('nan')
+    if not math.isfinite(duration) or duration <= 0:
+        raise TranscodeError('Duração inválida para {}: {!r}'.format(path, text))
+    return duration
 
 
 def ensure_transcoded(src: Path, cache_dir: Path, runner=subprocess.run, probe=probe_duration, notify=print) -> Tuple[Path, str]:
@@ -69,6 +80,9 @@ def ensure_transcoded(src: Path, cache_dir: Path, runner=subprocess.run, probe=p
         src_duration = probe(src)
         part_duration = probe(part)
 
+        for name, value in (('origem', src_duration), ('saída', part_duration)):
+            if not math.isfinite(value) or value <= 0:
+                raise TranscodeError('Duração inválida ({}): {}'.format(name, value))
         if abs(part_duration - src_duration) > DURATION_TOLERANCE_S:
             raise TranscodeError(
                 'Duration mismatch: source {}s, output {}s'.format(src_duration, part_duration)

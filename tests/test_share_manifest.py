@@ -15,6 +15,8 @@ from src.sharing.manifest import (
     update_entry,
 )
 
+SID_A = 'AAAAAAAAAAAAAAAAAAAAAA'
+SID_B = 'BBBBBBBBBBBBBBBBBBBBBB'
 TRIP = {'id': '20261201080000', 'video_front': 'merged_videos/x_front.mp4', 'video_rear': None}
 
 
@@ -95,7 +97,7 @@ class TestShareManifest(unittest.TestCase):
 
     def test_load_validates_structure(self):
         base = {'version': 1, 'entries': [], 'published': {}}
-        entry = {'trip_id': '1', 'share_id': 'abc', 'visibility': 'open', 'cameras': ['front'], 'title': None}
+        entry = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': ['front'], 'title': None}
         cases = [
             dict(base, version=2),
             dict(base, entries='nope'),
@@ -104,7 +106,7 @@ class TestShareManifest(unittest.TestCase):
             dict(base, entries=[{k: v for k, v in entry.items() if k != 'title'}]),
             dict(base, entries=[dict(entry, cameras=['side'])]),
             dict(base, entries=[entry, dict(entry, trip_id='2')]),  # duplicate share_id
-            dict(base, entries=[entry, dict(entry, share_id='other')]),  # duplicate trip_id
+            dict(base, entries=[entry, dict(entry, share_id=SID_B)]),  # duplicate trip_id
         ]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'manifest.json'
@@ -112,6 +114,63 @@ class TestShareManifest(unittest.TestCase):
                 path.write_text(json.dumps(data), encoding='utf-8')
                 with self.assertRaises(ManifestError):
                     load_manifest(path)
+
+    def write_and_load(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'manifest.json'
+            path.write_text(json.dumps(data), encoding='utf-8')
+            return load_manifest(path), path
+
+    def test_missing_entries_and_published_default_to_empty(self):
+        manifest, _ = self.write_and_load({'version': 1})
+        self.assertEqual(manifest['entries'], [])
+        self.assertEqual(manifest['published'], {})
+        self.assertEqual(find_entry(manifest, 'x'), None)
+
+    def test_published_missing_defaults_but_entries_kept(self):
+        entry = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': [], 'title': None}
+        manifest, _ = self.write_and_load({'version': 1, 'entries': [entry]})
+        self.assertEqual(manifest['entries'], [entry])
+        self.assertEqual(manifest['published'], {})
+
+    def test_invalid_entries_and_published_types_are_rejected(self):
+        cases = [
+            {'version': 1, 'entries': {}},
+            {'version': 1, 'entries': None},
+            {'version': 1, 'published': []},
+            {'version': 1, 'published': None},
+            {'version': 1, 'published': {'a/x.json': 3}},
+            {'version': 1, 'published': {'a/x.json': None}},
+            {'version': 1, 'published': 'x'},
+        ]
+        for data in cases:
+            with self.assertRaises(ManifestError, msg=repr(data)) as ctx:
+                self.write_and_load(data)
+            self.assertIn('manifest.json', str(ctx.exception))
+
+    def test_trip_id_must_be_a_string(self):
+        for bad in (1, None, ['1'], {'a': 1}):
+            entry = {'trip_id': bad, 'share_id': SID_A, 'visibility': 'open', 'cameras': [], 'title': None}
+            with self.assertRaises(ManifestError, msg=repr(bad)) as ctx:
+                self.write_and_load({'version': 1, 'entries': [entry]})
+            self.assertIn('manifest.json', str(ctx.exception))
+
+    def test_share_id_must_match_the_22_char_pattern(self):
+        bad_ids = ['../x', 'abc', SID_A + 'A', SID_A[:-1], 'AAAA/AAAAAAAAAAAAAAAAA', 'AAAAAAAA.AAAAAAAAAAAAA',
+                   'AAAAAAAAAAAAAAAAAAAAA\n', '../' + 'A' * 19, 7, None]
+        for bad in bad_ids:
+            entry = {'trip_id': '1', 'share_id': bad, 'visibility': 'open', 'cameras': [], 'title': None}
+            with self.assertRaises(ManifestError, msg=repr(bad)) as ctx:
+                self.write_and_load({'version': 1, 'entries': [entry]})
+            self.assertIn('manifest.json', str(ctx.exception))
+
+    def test_generated_share_ids_pass_validation(self):
+        m = empty_manifest()
+        add_entry(m, TRIP, 'open', ['front'])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'manifest.json'
+            save_manifest(path, m)
+            self.assertEqual(load_manifest(path), m)
 
 
 if __name__ == '__main__':

@@ -152,6 +152,49 @@ class ShareCliTest(unittest.TestCase):
         self.assertIn('2026-12-01', by_id[TRIP_ID])
         self.assertIn('5.5', by_id[TRIP_ID])
 
+    def test_list_survives_null_distance_and_non_dict_trips(self):
+        trips = json.loads(self.index.read_text(encoding='utf-8'))['trips']
+        trips[1]['distance_km'] = None
+        del trips[0]['distance_km']
+        trips.extend([None, 'lixo', 7, ['x']])
+        self.index.write_text(json.dumps({'trips': trips}), encoding='utf-8')
+        code, out, err = self.invoke('listar')
+        self.assertEqual(code, 0, err)
+        lines = [l for l in out.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 4)
+        by_id = {i: l for i in (OLD_ID, TRIP_ID, STOP_ID, NO_VIDEO_ID) for l in lines if i in l}
+        self.assertIn('—', by_id[TRIP_ID])
+        self.assertIn('km', by_id[TRIP_ID])
+        self.assertNotIn('None', out)
+        self.assertNotIn('?', by_id[OLD_ID].split(' km')[0].split('2026-11-30')[-1])
+
+    def test_list_reports_manifest_entries_missing_from_index(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.run_code('adicionar', OLD_ID, '--privada')
+        trips = [t for t in json.loads(self.index.read_text(encoding='utf-8'))['trips'] if t['id'] != OLD_ID]
+        self.index.write_text(json.dumps({'trips': trips}), encoding='utf-8')
+        out = self.run_out('listar')
+        orphans = [l for l in out.splitlines() if OLD_ID in l]
+        self.assertEqual(len(orphans), 1)
+        self.assertIn('no manifesto, mas fora do índice (use remover)', orphans[0])
+        self.assertIn('privada', orphans[0])
+        self.assertEqual(len([l for l in out.splitlines() if 'fora do índice' in l]), 1)
+
+    def test_visibility_help_matches_the_visibility_model(self):
+        for command in ('adicionar', 'alterar'):
+            out = io.StringIO()
+            with self.assertRaises(SystemExit):
+                with mock.patch('sys.stdout', out):
+                    share.build_parser().parse_args([command, '--help'])
+            text = ' '.join(out.getvalue().split())
+            self.assertIn('sem login', text, command)
+            self.assertIn('convidados', text, command)
+            self.assertNotIn('listado na página inicial', text)
+            self.assertNotIn('só quem tem o link', text)
+        text = ' '.join(self.invoke('adicionar', '--help')[1].split())
+        self.assertIn('sem login', text)
+        self.assertIn('convidados', text)
+
     def test_unknown_id_exits_2_with_message(self):
         code, _, err = self.invoke('adicionar', '999', '--aberta')
         self.assertEqual(code, 2)

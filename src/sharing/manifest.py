@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import List, Optional
@@ -7,6 +8,7 @@ from typing import List, Optional
 CAMERAS = ('front', 'rear')
 VISIBILITIES = ('open', 'private')
 PREFIX = {'open': 'a', 'private': 'p'}
+SHARE_ID_RE = re.compile(r'[A-Za-z0-9_-]{22}')
 
 
 class ManifestError(ValueError):
@@ -32,15 +34,23 @@ def load_manifest(path: Path) -> dict:
         raise ManifestError(f'Erro ao ler manifesto em {path}: {e}')
     if not isinstance(manifest, dict) or manifest.get('version') != 1:
         raise ManifestError(f'Erro ao ler manifesto em {path}: versão inválida')
-    entries = manifest.get('entries', [])
+    entries = manifest.setdefault('entries', [])
     if not isinstance(entries, list):
         raise ManifestError(f'Erro ao ler manifesto em {path}: entradas inválidas')
+    published = manifest.setdefault('published', {})
+    if not isinstance(published, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in published.items()):
+        raise ManifestError(f'Erro ao ler manifesto em {path}: publicados inválidos')
     trip_ids = set()
     share_ids = set()
     for entry in entries:
         required_keys = {'trip_id', 'share_id', 'visibility', 'cameras', 'title'}
         if not isinstance(entry, dict) or not required_keys.issubset(entry.keys()):
             raise ManifestError(f'Erro ao ler manifesto em {path}: entrada inválida')
+        if not isinstance(entry['trip_id'], str):
+            raise ManifestError(f'Erro ao ler manifesto em {path}: trip_id inválido')
+        if not isinstance(entry['share_id'], str) or not SHARE_ID_RE.fullmatch(entry['share_id']):
+            raise ManifestError(f'Erro ao ler manifesto em {path}: share_id inválido')
         if entry['visibility'] not in VISIBILITIES:
             raise ManifestError(f'Erro ao ler manifesto em {path}: visibilidade inválida')
         if not isinstance(entry['cameras'], list):
