@@ -51,7 +51,8 @@ export function withSecurityHeaders(response, { csp, cacheControl } = {}) {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
     out.headers.set(name, value);
   }
-  out.headers.set('Content-Security-Policy', csp);
+  const policy = typeof csp === 'string' && csp !== '' ? csp : buildCsp([]);
+  out.headers.set('Content-Security-Policy', policy);
   if (cacheControl) out.headers.set('Cache-Control', cacheControl);
   return out;
 }

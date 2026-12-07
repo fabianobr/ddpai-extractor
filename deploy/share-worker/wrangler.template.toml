@@ -23,6 +23,7 @@ html_handling = "none"
 
 [[r2_buckets]]
 binding = "BUCKET"
+# Generic placeholder: the real bucket name comes from the local configuration in Phase 4.
 bucket_name = "viagens-share"
 
 [vars]

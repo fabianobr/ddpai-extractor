@@ -13,6 +13,7 @@ const MAX_TOKEN_LENGTH = 16384;
 const CLOCK_SKEW_S = 30;
 const JWKS_TTL_MS = 60 * 60 * 1000;
 const JWKS_REFETCH_MIN_MS = 60 * 1000;
+const JWKS_FETCH_TIMEOUT_MS = 5000;
 const VERIFY_ALG = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
 
 export function configOk(env) {
@@ -38,7 +39,8 @@ class JwksError extends Error {}
 
 async function defaultFetchJwks(url) {
   // Looked up at call time so that a harness can stub globalThis.fetch.
-  const res = await globalThis.fetch(url);
+  // The timeout makes a hanging certs endpoint fail closed (reason 'jwks').
+  const res = await globalThis.fetch(url, { signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
   return res.json();
 }

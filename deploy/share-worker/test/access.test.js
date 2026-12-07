@@ -327,3 +327,30 @@ test('verifyAccess never throws', async () => {
   const r2 = await verifyAccess(undefined, ENV, {});
   assert.equal(r2.ok, false);
 });
+
+test('the default JWKS fetch has a timeout and a hang fails closed as jwks', async () => {
+  const realFetch = globalThis.fetch;
+  let seenSignal;
+  globalThis.fetch = (url, init = {}) => {
+    seenSignal = init.signal;
+    return new Promise((resolve, reject) => {
+      if (!init.signal) return; // would hang forever without a timeout
+      init.signal.addEventListener('abort', () => reject(init.signal.reason));
+    });
+  };
+  try {
+    const keepAlive = setInterval(() => {}, 10); // AbortSignal.timeout timers are unref'd in Node
+    const originalTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = (ms) => originalTimeout.call(AbortSignal, Math.min(ms, 50));
+    try {
+      const result = await verifyAccess(req(await good()), ENV, { now: NOW });
+      assert.deepEqual(result, { ok: false, reason: 'jwks' });
+    } finally {
+      AbortSignal.timeout = originalTimeout;
+      clearInterval(keepAlive);
+    }
+    assert.ok(seenSignal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

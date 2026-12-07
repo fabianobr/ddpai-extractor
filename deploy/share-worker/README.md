@@ -24,15 +24,32 @@ python3 -m unittest discover -s tests      # inclui esta suíte (tests/test_shar
 
 ## Rodar localmente
 
+Na raiz do repositório:
+
 ```bash
 python3 -m src.sharing.share preparar      # monta working_data/share/staging
-python3 -m src.sharing.share visualizar    # remonta working_data/share/shell e abre a prévia (Ctrl+C para parar)
+python3 -c "from pathlib import Path; from src.sharing.shell import build_shell; build_shell(Path('web'), Path('working_data/share/shell'))"
 node deploy/share-worker/dev/local.mjs [--logado] [--porta 8767] [--shell DIR] [--staging DIR]
 ```
 
+O segundo comando só remonta o shell (`working_data/share/shell`) e termina. Não use `visualizar`
+aqui: ele também remonta o shell, mas fica servindo a prévia em primeiro plano e bloqueia o terminal.
+
 Sem `--logado` o visitante não tem login (`/p/...` responde 403). Com `--logado` o harness assina um
 token de teste e o código real de verificação roda contra um certs local. Abre em
-`http://127.0.0.1:8767/` (apenas loopback).
+`http://127.0.0.1:8767/` (apenas loopback; requisições com outro `Host`, como num ataque de DNS
+rebinding, recebem 421).
+
+## Worker x `visualizar`
+
+O Worker e a prévia (`visualizar`) têm as mesmas rotas e os mesmos códigos de status, mas diferem de
+propósito em quatro pontos: `Cache-Control` (a prévia usa `no-store` em tudo), `/robots.txt` (só o
+Worker), 405 no Worker contra 501 na prévia para métodos não permitidos, e percent-decoding (o Worker
+nunca decodifica o caminho). Os padrões `KEY_RE`/`VOLTA_RE` e a lista do shell são fixados como
+gêmeos por `tests/test_share_twins.py`.
+
+Objetos abertos (`/a/...`) ficam em cache nos navegadores por até 5 minutos (`public, max-age=300`).
+Retirar uma entrada aberta pode levar até 5 minutos para sumir para quem já a abriu.
 
 ## Deploy
 

@@ -362,3 +362,23 @@ test('the inline hashes are computed once per isolate', async () => {
   await call(`/a/${SID}.json`, { env });
   assert.equal(fetches, 1);
 });
+
+test('a shell path the ASSETS binding does not have is the uniform 404', async () => {
+  const env = makeEnv({
+    ASSETS: fakeAssets({
+      '/index.html': INDEX_HTML,
+      '/trip-model.js': '//tm',
+      '/video-sync.js': '//vs',
+      '/share-mode.js': '//sm',
+      '/share-config.js': 'window.SHARE_CONFIG = {"mode": "share"};',
+      '/favicon.ico': 'ico',
+    }),
+  });
+  for (const method of ['GET', 'HEAD']) {
+    const res = await call('/favicon.png', { env, method });
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get('Cache-Control'), 'no-store');
+    assert.equal(res.headers.get('Content-Type'), 'text/plain; charset=utf-8');
+    assert.equal(await res.text(), method === 'HEAD' ? '' : 'Não encontrado.');
+  }
+});

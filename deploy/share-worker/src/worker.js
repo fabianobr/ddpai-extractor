@@ -71,6 +71,11 @@ async function route(request, env, pathname) {
     };
   }
 
+  const notFound = () => ({
+    response: text(404, 'Não encontrado.', request),
+    cacheControl: errorCache,
+  });
+
   if (pathname === '/robots.txt') {
     return {
       response: text(200, 'User-agent: *\nDisallow: /\n', request),
@@ -83,15 +88,11 @@ async function route(request, env, pathname) {
       ? new Request(new URL('/index.html', request.url), { method: request.method })
       : request;
     const asset = await env.ASSETS.fetch(assetRequest);
+    if (!asset.ok) return notFound(); // the binding lacks an allowlisted file: uniform 404
     // HEAD never carries a body, whatever the binding returned.
     const response = request.method === 'HEAD' ? new Response(null, asset) : asset;
     return { response, cacheControl: CACHE_SHELL };
   }
-
-  const notFound = () => ({
-    response: text(404, 'Não encontrado.', request),
-    cacheControl: errorCache,
-  });
 
   if (pathname.startsWith('/a/')) {
     const key = pathname.slice(1);

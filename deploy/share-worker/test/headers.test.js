@@ -112,3 +112,12 @@ test('withSecurityHeaders does not read the body stream', () => {
   assert.equal(original.bodyUsed, false);
   assert.ok(out.body);
 });
+
+test('withSecurityHeaders without a usable csp falls back to the no-inline policy', () => {
+  for (const options of [undefined, {}, { csp: undefined }, { csp: '' }, { csp: null }, { csp: 42 }]) {
+    const out = withSecurityHeaders(new Response('x'), options);
+    const csp = out.headers.get('Content-Security-Policy');
+    assert.equal(csp, buildCsp([]), JSON.stringify(options));
+    assert.ok(!csp.includes('undefined'));
+  }
+});

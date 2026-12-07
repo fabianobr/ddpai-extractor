@@ -158,10 +158,20 @@ async function main() {
     ACCESS_AUD: aud,
   };
   const origin = `http://127.0.0.1:${opts.porta}`;
+  // Only these Host values are served: with --logado the harness signs tokens, so a page on
+  // another origin that rebinds its DNS to 127.0.0.1 must not be able to use it.
+  const allowedHosts = new Set([`127.0.0.1:${opts.porta}`, `localhost:${opts.porta}`]);
 
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, origin);
+      if (!allowedHosts.has(req.headers.host)) {
+        res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Host não permitido.');
+        return;
+      }
+      // Concatenation, not new URL(req.url, origin): a request line like //a/x is a path here,
+      // as it is in production, not a protocol-relative URL.
+      const url = new URL(origin + req.url);
       const headers = new Headers();
       for (const [name, value] of Object.entries(req.headers)) {
         if (SKIPPED_HEADERS.has(name)) continue;
