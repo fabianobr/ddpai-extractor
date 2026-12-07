@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`#a-<id>` open entry, `#p-<id>` private index entry, lazy entry documents, login and "link indisponível"
   landings, owner titles, no local file names); `web/share-mode.js` holds the pure helpers and
   `python3 -m src.sharing.share visualizar [--porta N] [--sem-login]` previews the staging tree locally
+- **Share Worker (phase 3)**: `deploy/share-worker/` is the Cloudflare Worker that serves the share shell and
+  the R2 objects with the same routes as the preview: open entries at `/a/`, private ones at `/p/` only after
+  verifying the Cloudflare Access token (fail closed when the Access settings are missing or placeholders),
+  `/p/entrar` login landing, Range support, security headers and a CSP with inline script hashes; plain ES
+  modules with a Node test suite, a `wrangler.template.toml` with placeholders and `dev/local.mjs` to run the
+  real Worker locally; deploy comes in phase 4
 - Trajectory GPS source: trips are built from `DCIM/205trajectory` (`src/extraction/trajectory.py`,
   `src/extraction/build_from_trajectory.py`), including trips whose video was already overwritten
 - `trip_import --fonte {auto,trajeto,gps}` (`auto` prefers `205trajectory`); disk detection accepts

@@ -123,6 +123,11 @@ Trip id = camera-clock time (local to the camera, not UTC) of the first archive 
   - `shell.py`: `build_shell` copies `SHELL_FILES` (`index.html`, `trip-model.js`, `video-sync.js`, `share-mode.js`, favicons) from `web/` into `working_data/share/shell/` and writes `share-config.js` as `window.SHARE_CONFIG = {"mode": "share"};` (the local stub `web/share-config.js` is never copied).
   - `preview.py`: loopback-only server that imitates the future Worker routes: the shell at `/`, `staging/` objects at `/a/...` and `/p/...` (only keys matching the object-key allowlist; everything else is 404, no directory listing), `/p/entrar?volta=<v>`; with `--sem-login` every `/p/` route answers 403 (visitor without login).
   - `share.py`: CLI, Portuguese UI. `listar`, `adicionar ID (--aberta|--privada)` (visibility is required; `--aberta` = anyone with the link, no login, never listed publicly; `--privada` = only invited friends, after logging in), `alterar`, `remover`, `preparar` (never changes the manifest), `visualizar [--porta N] [--sem-login]` (rebuilds the shell and serves it with `staging/`; needs `preparar` first; default port 8766). `--indice` and `--pasta` work before or after the subcommand. Exit 2 on any user-facing error.
+- `deploy/share-worker/` (share phase 3: the Cloudflare Worker that serves the shell and the shared objects; plain ES modules, no npm dependencies, no build step; Node only for tests and the local harness):
+  - `src/worker.js`: `fetch` routing (`KEY_RE`, `VOLTA_RE`), fail closed on `/p/`, every response through `withSecurityHeaders` (a thrown error becomes a 500 `Erro interno.`, `no-store`); inline-script CSP hashes computed once per isolate from `env.ASSETS` `/index.html`.
+  - `src/ranges.js` (`parseRange`, `objectResponse`, same Range semantics as `http_server.py`), `src/access.js` (`configOk`, `verifyAccess`: Cloudflare Access JWT, JWKS cache), `src/headers.js` (`SECURITY_HEADERS`, `buildCsp`, `inlineScriptHashes`, `withSecurityHeaders`).
+  - `test/*.test.js` (`node:test`, fakes for R2/ASSETS and JWT helpers, synthetic data only), run from Python by `tests/test_share_worker.py`.
+  - `wrangler.template.toml` (placeholders only; Phase 4 renders the real, gitignored `wrangler.toml`), `dev/local.mjs` (Node only, never deployed: runs the real Worker on 127.0.0.1 over `working_data/share/shell` and `staging`; `--logado` signs a JWT for `/p/` against a stubbed certs URL), `README.md`.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first). It refuses indexes that contain any trajectory trip (the NMEA archives and merge-report sections it needs are missing for them).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
@@ -166,11 +171,13 @@ Trip detail screen ("Estúdio de viagem", redesign option C "Diário de viagens"
   - Hash: `replaceState` with `ShareMode.hashFor(item)` at boot (`#a-` open, `#p-` private); a user selection assigns it; `hashchange` selects a loaded id and ignores anything else.
   - Videos go through `ShareMode.assetUrl(key, true)`: only keys matching the object-key allowlist are ever requested (as `'/' + key`); anything else counts as "no file". The title is `ShareMode.displayTitle(trip, TripModel.tripTitle(trip))` (the owner's `title` wins). The tech details omit file names and notes.
   - **Login handoff contract** (Phase 3 Worker and `visualizar` must match): `GET /p/entrar?volta=<v>` answers 302 to `/#<v>` when `<v>` matches `^[ap]-[A-Za-z0-9_-]{22}$`, otherwise 302 to `/`. An unauthenticated `/p/...` request answers 403 (the Worker) or a redirect to the Access login (Cloudflare); the page treats both as "needs login" and never as an error.
+  - **Worker = production twin of the preview:** `deploy/share-worker/src/worker.js` has the same routes as `src/sharing/preview.py` (allowlisted shell, `/a/`, `/p/` after login, `/p/entrar`, everything else 404), plus Range, security headers/CSP and real Access JWT verification. `node deploy/share-worker/dev/local.mjs [--logado]` runs it locally for browser checks (zero CSP violations expected).
 - Customizing: edit the CSS tokens at the top of `web/index.html` and its JS in place; keep pure logic in `web/trip-model.js` / `web/video-sync.js` so Node tests can cover it.
 
 ## Testing
 
 - Run all: `python3 -m unittest discover -s tests -v`. Frontend logic tests run `web/trip-model.js` / `web/video-sync.js` through `node -e` (skipped when Node is missing); `tools/cdp-shot.js` needs Node 22+ and `google-chrome`.
+- Share Worker (Node 20+): `node --test deploy/share-worker/test/*.test.js` (the directory form fails on Node 22); `python3 -m unittest discover -s tests` runs the same suite through `tests/test_share_worker.py` (skipped without Node).
 - Mock FFmpeg in unit tests; manual browser checklist in `tests/test_video_sync_frontend_manual.md`. For UI-impacting work, run `./run.sh` and check map, timeline and video controls in a browser.
 - CI (`.github/workflows/ci.yml`, PRs/pushes to `main`/`develop`) only runs `py_compile`, shellcheck (non-blocking), README/LICENSE/CHANGELOG presence and a JSON validity check; it does **not** run the unit tests, so run them locally before opening a PR.
 
@@ -197,6 +204,7 @@ src/extraction/    build_database.py, build_database_parallel.py, build_from_tra
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
 src/sharing/       manifest.py, export.py, transcode.py, stage.py, shell.py, preview.py, share.py (share export CLI)
 src/video/         merge_videos.py (legacy wrapper)
+deploy/share-worker/ src/ (worker, ranges, access, headers), test/, dev/local.mjs, wrangler.template.toml, README.md (Cloudflare Worker, phase 3)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh
 tests/             unittest suite (test_*.py), trip_model_cases.js, manual frontend checklist
 web/               index.html, trip-model.js, video-sync.js, share-mode.js, share-config.js, favicon.*
