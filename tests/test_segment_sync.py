@@ -111,3 +111,28 @@ class TestBoundaryPointsMapByVideoWindow(unittest.TestCase):
         videos = [s + '_0060_A.mp4' for s in starts]
         result = build_video_sync(points + gap, videos, videos, duration_fn=lambda p: 60.0)
         self.assertEqual(result['rear'][len(points):], [None, None])
+
+
+class TestCalibrationOverride(unittest.TestCase):
+    def setUp(self):
+        self.videos = ['20260101100000_0060.mp4', '20260101100100_0060.mp4']
+        self.points = [
+            {'timestamp': datetime(2026, 1, 1, 13, 0, 30)},
+            {'timestamp': datetime(2026, 1, 1, 13, 1, 10)},
+            {'timestamp': datetime(2026, 1, 1, 13, 5, 0)},
+        ]
+        self.calibration = {'offset_s': 10800.0, 'offset_spread_s': None,
+                            'offset_typical_spread_s': None, 'offset_outlier_segments': 0,
+                            'offset_samples': 0, 'confidence': 'medium'}
+
+    def test_override_maps_points_without_camera_segment(self):
+        result = build_video_sync(self.points, [], self.videos, duration_fn=lambda p: 60.0,
+                                  calibration=self.calibration)
+        self.assertEqual(result['front'], [30.0, 70.0, None])
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['confidence'], 'medium')
+        self.assertEqual(result['clock_offset_s'], 10800.0)
+
+    def test_without_calibration_points_without_camera_segment_stay_null(self):
+        result = build_video_sync(self.points, [], self.videos, duration_fn=lambda p: 60.0)
+        self.assertEqual(result['front'], [None, None, None])

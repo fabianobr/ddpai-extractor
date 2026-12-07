@@ -1184,6 +1184,290 @@ def save_merge_report(report_file, report_lines):
     except:
         pass
 
+
+def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_dir,
+                  merge_info, calibration=None, require_motion=True):
+    """Validate, merge videos and build the JSON trip dict for one group of GPS points.
+
+    ``all_points`` must be sorted by timestamp; ``rear_videos``/``front_videos`` are the
+    camera files of the trip. NMEA trips (``calibration`` is None): when both cameras have footage
+    only the first min(rear, front) files of each are merged, and a trip with a single camera is
+    not merged. Calibrated (trajectory) trips merge every file of each camera, including a single
+    camera with footage, because each camera is mapped independently. Merged videos are written to
+    ``merged_video_dir`` while the JSON paths stay ``merged_videos/<id>_<camera>.mp4``.
+    The report marker and the ffmpeg debug lines are appended to ``merge_info``.
+    ``calibration`` (see video_timeline.build_video_sync) replaces the clock offset
+    estimate for points that carry no ``camera_segment``.
+
+    ``require_motion=False`` (stops and footage without GPS) only requires some points: the video
+    matters there, not speed or altitude.
+
+    Returns the trip dict, or None when GPS validation fails (nothing is merged).
+    """
+    # Validate GPS (mandatory)
+    gps_errors = validate_gps(all_points) if require_motion else ([] if all_points else ["No GPS data extracted"])
+    if gps_errors:
+        print(f"  ❌ Skipping group {group_id} (GPS validation failed):")
+        for err in gps_errors:
+            print(f"    • {err}")
+        print()
+        return None
+
+    # Validate videos (optional - warn but continue). Its messages describe the NMEA merge rule
+    # (single camera not merged, min() pairs); calibrated trips merge each camera in full.
+    print(f"  🎥 Video Check:")
+    if calibration is None:
+        video_has_errors, video_warnings = validate_videos(rear_videos, front_videos)
+        for line in video_warnings:
+            print(f"     {line}")
+    else:
+        print(f"     • Rear: {len(rear_videos)} videos, Front: {len(front_videos)} videos (each camera merged in full)")
+
+    print(f"  ✅ GPS validation passed - proceeding with video merge")
+
+    # Compute stats
+    stats = compute_trip_stats(all_points)
+    print(f"    • Distance: {stats['distance_km']} km")
+    print(f"    • Duration: {stats['duration_min']} min")
+    print(f"    • Max speed: {stats['max_speed']} km/h")
+    print(f"    • Avg speed: {stats['avg_speed']} km/h")
+
+    # Initialize video merge status variables (will be updated below)
+    rear_ok = False
+    front_ok = False
+    video_status = "no_videos"
+    video_notes = "No video files found for either camera"
+
+    # Smart video merge: implement min() count strategy
+    print("  🎬 Smart merge strategy...")
+    rear_count = len(rear_videos)
+    front_count = len(front_videos)
+    rear_output = os.path.join(merged_video_dir, f'{group_id}_rear.mp4')
+    front_output = os.path.join(merged_video_dir, f'{group_id}_front.mp4')
+
+    if calibration is not None and (rear_count > 0 or front_count > 0):
+        # Trajectory trips: each camera maps GPS to its own footage, so nothing is truncated
+        # and a camera that is the only one with files is still merged.
+        print("  🎬 Merging videos (each camera in full)...")
+        merge_info.append(report_trip_marker(group_id))
+        if rear_count > 0:
+            rear_ok, rear_debug = merge_videos(rear_videos, rear_output, 'Rear')
+            for line in rear_debug or []:
+                print(line, flush=True)
+            merge_info.extend(rear_debug or [])
+        if front_count > 0:
+            front_ok, front_debug = merge_videos(front_videos, front_output, 'Front')
+            for line in front_debug or []:
+                print(line, flush=True)
+            merge_info.extend(front_debug or [])
+
+        if rear_count > 0 and front_count > 0:
+            if rear_ok and front_ok:
+                video_status = "ok"
+                video_notes = f"Merged {rear_count} rear + {front_count} front videos successfully"
+            elif not rear_ok and not front_ok:
+                video_status = "merge_failed"
+                video_notes = "Both rear and front video merges failed"
+            elif not rear_ok:
+                video_status = "merge_failed_rear"
+                video_notes = f"Rear video merge failed ({rear_count} rear, {front_count} front files)"
+            else:
+                video_status = "merge_failed_front"
+                video_notes = f"Front video merge failed ({rear_count} rear, {front_count} front files)"
+        elif rear_count > 0:
+            video_status = "no_front" if rear_ok else "merge_failed_rear"
+            video_notes = (f"Only rear videos available ({rear_count} rear, 0 front)" if rear_ok
+                           else f"Rear video merge failed ({rear_count} rear, 0 front files)")
+        else:
+            video_status = "no_rear" if front_ok else "merge_failed_front"
+            video_notes = (f"Only front videos available (0 rear, {front_count} front)" if front_ok
+                           else f"Front video merge failed (0 rear, {front_count} front files)")
+        print(f"     Status: {video_status}")
+
+    elif rear_count > 0 and front_count > 0:
+        # Both cameras have videos: use min() to ensure sync
+        merge_count = min(rear_count, front_count)
+
+        if rear_count != front_count:
+            # Count mismatch - log explicitly
+            ignored_count = abs(rear_count - front_count)
+            print(f"    ⚠️  VIDEO COUNT MISMATCH: {rear_count} rear vs {front_count} front")
+            print(f"       Merge strategy: Using min({rear_count}, {front_count}) = {merge_count} pairs")
+            print(f"       Will ignore: {ignored_count} extra video(s)")
+
+            # Keep only the pairs we'll merge (lists are chronological)
+            rear_videos = sorted(rear_videos)[:merge_count]
+            front_videos = sorted(front_videos)[:merge_count]
+        else:
+            print(f"    ✅ Both cameras matched: {merge_count} pairs ready for merge")
+
+        # Merge the limited video lists
+        print("  🎬 Merging videos...")
+
+        merge_info.append(report_trip_marker(group_id))
+        rear_ok, rear_debug = merge_videos(rear_videos, rear_output, 'Rear')
+        if rear_debug:
+            for line in rear_debug:
+                print(line, flush=True)
+            merge_info.extend(rear_debug)
+
+        front_ok, front_debug = merge_videos(front_videos, front_output, 'Front')
+        if front_debug:
+            for line in front_debug:
+                print(line, flush=True)
+            merge_info.extend(front_debug)
+
+        # Determine merge status and notes
+        if rear_ok and front_ok:
+            if rear_count != front_count:
+                extra_count = abs(rear_count - front_count)
+                video_status = "ok_with_extras"
+                video_notes = f"Merged {merge_count} rear + {merge_count} front videos ({extra_count} extra video(s) ignored)"
+                print(f"    ✅ Merged: {os.path.basename(rear_output)}, {os.path.basename(front_output)}")
+                print(f"       ({merge_count} pairs, {extra_count} extra video(s) ignored)")
+            else:
+                video_status = "ok"
+                video_notes = f"Merged {merge_count} rear + {merge_count} front videos successfully"
+                print(f"    ✅ Merged: {os.path.basename(rear_output)}, {os.path.basename(front_output)}")
+        else:
+            # At least one merge failed - record what happened
+            if not rear_ok and not front_ok:
+                video_status = "merge_failed"
+                video_notes = "Both rear and front video merges failed"
+            elif not rear_ok:
+                video_status = "merge_failed_rear"
+                video_notes = f"Rear video merge failed ({rear_count} rear, {front_count} front files)"
+            else:
+                video_status = "merge_failed_front"
+                video_notes = f"Front video merge failed ({rear_count} rear, {front_count} front files)"
+
+            print(f"  ⚠️  Video merge failed for group {group_id}, but GPS data is valid")
+            print(f"     Status: {video_status}")
+            print(f"     Note: {video_notes}")
+
+    elif rear_count > 0 and front_count == 0:
+        # Only rear videos - record as partial
+        video_status = "no_front"
+        video_notes = f"Only rear videos available ({rear_count} rear, 0 front)"
+        print(f"  ⚠️  No front videos for group {group_id} ({rear_count} rear available), but GPS data is valid")
+
+    elif front_count > 0 and rear_count == 0:
+        # Only front videos - record as partial
+        video_status = "no_rear"
+        video_notes = f"Only front videos available (0 rear, {front_count} front)"
+        print(f"  ⚠️  No rear videos for group {group_id} ({front_count} front available), but GPS data is valid")
+
+    else:
+        # No videos at all - but GPS is valid so we include the trip
+        video_status = "no_videos"
+        video_notes = "No video files found for either camera"
+        print(f"  ⚠️  No videos for group {group_id}, but GPS data is valid")
+
+    # RMC timestamps are UTC; display the actual first/last GPS fixes in
+    # the host's local timezone rather than treating the camera clock as UTC.
+    start_date = all_points[0]['timestamp'].replace(tzinfo=timezone.utc).astimezone()
+    end_date = all_points[-1]['timestamp'].replace(tzinfo=timezone.utc).astimezone()
+    label = f"{start_date.strftime('%d/%m %H:%M')} → {end_date.strftime('%d/%m %H:%M')}"
+    date_str = start_date.date().isoformat()
+    stats['duration_min'] = round((all_points[-1]['timestamp'] - all_points[0]['timestamp']).total_seconds() / 60, 1)
+
+    # Prepare points for database: [lat, lon, speed_kmh, altitude, heading, time_offset_s]
+    trip_start = all_points[0]['timestamp'] if all_points else None
+    points_for_db = [
+        [p['lat'], p['lon'], p['speed_kmh'], p['altitude'], p['heading'],
+         round((p['timestamp'] - trip_start).total_seconds(), 2) if trip_start else 0.0]
+        for p in all_points
+    ]
+
+    # Build video paths based on merge success
+    video_rear_path = f'merged_videos/{group_id}_rear.mp4' if rear_ok else None
+    video_front_path = f'merged_videos/{group_id}_front.mp4' if front_ok else None
+
+    # Compute an explicit mapping for each camera. Filename timestamps use
+    # the camera clock, while RMC dates/times use the GPS clock; concatenation
+    # removes recording gaps, so elapsed GPS time alone cannot be used.
+    video_sync = build_video_sync(all_points,
+                                  rear_videos if rear_ok else [],
+                                  front_videos if front_ok else [],
+                                  extract_video_duration, calibration=calibration)
+
+    # Add idle segment detection
+    idle_segments = detect_idle_segments(all_points)
+
+    # Convert idle_segments to JSON-serializable format (remove 'points' key for output)
+    idle_segments_json = []
+    for seg in idle_segments:
+        idle_segments_json.append({
+            'start_index': seg['start_index'],
+            'end_index': seg['end_index'],
+            'duration_s': seg['duration_s'],
+            'distance_km': seg['distance_km'],
+        })
+
+    # Video duration extraction and validation
+    video_duration_rear_s = None
+    video_duration_front_s = None
+    video_duration_status = "no_video"
+
+    if rear_ok and os.path.exists(rear_output):
+        video_duration_rear_s = extract_video_duration(rear_output)
+
+    if front_ok and os.path.exists(front_output):
+        video_duration_front_s = extract_video_duration(front_output)
+
+    # Use rear video duration for validation (both should match). A calibrated trip may have only
+    # the front camera merged: use its duration then (NMEA trips keep the rear-only rule).
+    if video_duration_rear_s is None and calibration is not None:
+        video_duration_rear_s = video_duration_front_s
+    if video_duration_rear_s is not None:
+        # Calculate GPS duration from timestamps
+        if all_points and all_points[0].get('timestamp') and all_points[-1].get('timestamp'):
+            gps_duration_s = (all_points[-1]['timestamp'] - all_points[0]['timestamp']).total_seconds()
+        else:
+            gps_duration_s = stats['duration_min'] * 60
+
+        video_duration_status = validate_video_gps_duration(video_duration_rear_s, gps_duration_s)
+
+        if video_duration_status == "match":
+            print(f"  ✅ Duration match: video {video_duration_rear_s:.1f}s vs GPS {gps_duration_s:.1f}s")
+        elif video_duration_status == "video_shorter":
+            gap_s = gps_duration_s - video_duration_rear_s
+            print(f"  ⚠️  Video shorter by {gap_s:.1f}s (video {video_duration_rear_s:.1f}s vs GPS {gps_duration_s:.1f}s)")
+        elif video_duration_status == "video_longer":
+            print(f"  ⚠️  Video longer than GPS (possible encoding issue)")
+
+    # Compute sparse timestamps
+    sparse_timestamps = compute_sparse_timestamps(all_points, sample_interval=10)
+
+    # Get start timestamp
+    start_timestamp = None
+    if all_points and all_points[0].get('timestamp'):
+        start_timestamp = all_points[0]['timestamp'].isoformat()
+
+    # Add to groups data
+    return {
+        'id': group_id,
+        'label': label,
+        'date': date_str,
+        'duration_min': stats['duration_min'],
+        'distance_km': stats['distance_km'],
+        'max_speed': stats['max_speed'],
+        'avg_speed': stats['avg_speed'],
+        'points': points_for_db,
+        'video_rear': video_rear_path,
+        'video_front': video_front_path,
+        'video_status': video_status,
+        'video_notes': video_notes,
+        'idle_segments': idle_segments_json,
+        # NEW SYNC FIELDS
+        'video_duration_s': video_duration_rear_s,
+        'start_timestamp': start_timestamp,
+        'gps_points_count': len(all_points),
+        'video_duration_status': video_duration_status,
+        'video_sync': video_sync,
+        'sparse_timestamps': sparse_timestamps
+    }
+
 def main():
     print("=" * 80)
     print("🎬 DDpai Database Builder")
@@ -1313,226 +1597,17 @@ def main():
         front_videos = discover_videos(group, camera='front')
         print(f"    → {len(rear_videos)} rear, {len(front_videos)} front")
 
-        # Validate GPS (mandatory)
-        gps_errors = validate_gps(all_points)
-        if gps_errors:
-            print(f"  ❌ Skipping group {group_id} (GPS validation failed):")
-            for err in gps_errors:
-                print(f"    • {err}")
-            print()
+        # Validate and assemble the trip (GPS mandatory, videos optional)
+        trip = assemble_trip(group_id, all_points, rear_videos, front_videos,
+                             MERGED_VIDEO_DIR, all_merge_info)
+        if trip is None:
+            gps_errors = validate_gps(all_points)
             report_lines.append(f"\nGROUP: {group_id} - SKIPPED (GPS validation failed)")
             for err in gps_errors:
                 report_lines.append(f"  • {err}")
             continue
 
-        # Validate videos (optional - warn but continue)
-        video_has_errors, video_warnings = validate_videos(rear_videos, front_videos)
-        print(f"  🎥 Video Check:")
-        for line in video_warnings:
-            print(f"     {line}")
-
-        print(f"  ✅ GPS validation passed - proceeding with video merge")
-
-        # Compute stats
-        stats = compute_trip_stats(all_points)
-        print(f"    • Distance: {stats['distance_km']} km")
-        print(f"    • Duration: {stats['duration_min']} min")
-        print(f"    • Max speed: {stats['max_speed']} km/h")
-        print(f"    • Avg speed: {stats['avg_speed']} km/h")
-
-        # Initialize video merge status variables (will be updated below)
-        rear_ok = False
-        front_ok = False
-        video_status = "no_videos"
-        video_notes = "No video files found for either camera"
-
-        # Smart video merge: implement min() count strategy
-        print("  🎬 Smart merge strategy...")
-        rear_count = len(rear_videos)
-        front_count = len(front_videos)
-
-        if rear_count > 0 and front_count > 0:
-            # Both cameras have videos: use min() to ensure sync
-            merge_count = min(rear_count, front_count)
-
-            if rear_count != front_count:
-                # Count mismatch - log explicitly
-                ignored_count = abs(rear_count - front_count)
-                print(f"    ⚠️  VIDEO COUNT MISMATCH: {rear_count} rear vs {front_count} front")
-                print(f"       Merge strategy: Using min({rear_count}, {front_count}) = {merge_count} pairs")
-                print(f"       Will ignore: {ignored_count} extra video(s)")
-
-                # Rediscover with limit to get only the pairs we'll merge
-                rear_videos = discover_videos(group, camera='rear', limit_count=merge_count)
-                front_videos = discover_videos(group, camera='front', limit_count=merge_count)
-            else:
-                print(f"    ✅ Both cameras matched: {merge_count} pairs ready for merge")
-
-            # Merge the limited video lists
-            print("  🎬 Merging videos...")
-            rear_output = os.path.join(MERGED_VIDEO_DIR, f'{group_id}_rear.mp4')
-            front_output = os.path.join(MERGED_VIDEO_DIR, f'{group_id}_front.mp4')
-
-            all_merge_info.append(report_trip_marker(group_id))
-            rear_ok, rear_debug = merge_videos(rear_videos, rear_output, 'Rear')
-            if rear_debug:
-                for line in rear_debug:
-                    print(line, flush=True)
-                all_merge_info.extend(rear_debug)
-
-            front_ok, front_debug = merge_videos(front_videos, front_output, 'Front')
-            if front_debug:
-                for line in front_debug:
-                    print(line, flush=True)
-                all_merge_info.extend(front_debug)
-
-            # Determine merge status and notes
-            if rear_ok and front_ok:
-                if rear_count != front_count:
-                    extra_count = abs(rear_count - front_count)
-                    video_status = "ok_with_extras"
-                    video_notes = f"Merged {merge_count} rear + {merge_count} front videos ({extra_count} extra video(s) ignored)"
-                    print(f"    ✅ Merged: {os.path.basename(rear_output)}, {os.path.basename(front_output)}")
-                    print(f"       ({merge_count} pairs, {extra_count} extra video(s) ignored)")
-                else:
-                    video_status = "ok"
-                    video_notes = f"Merged {merge_count} rear + {merge_count} front videos successfully"
-                    print(f"    ✅ Merged: {os.path.basename(rear_output)}, {os.path.basename(front_output)}")
-            else:
-                # At least one merge failed - record what happened
-                if not rear_ok and not front_ok:
-                    video_status = "merge_failed"
-                    video_notes = "Both rear and front video merges failed"
-                elif not rear_ok:
-                    video_status = "merge_failed_rear"
-                    video_notes = f"Rear video merge failed ({rear_count} rear, {front_count} front files)"
-                else:
-                    video_status = "merge_failed_front"
-                    video_notes = f"Front video merge failed ({rear_count} rear, {front_count} front files)"
-
-                print(f"  ⚠️  Video merge failed for group {group_id}, but GPS data is valid")
-                print(f"     Status: {video_status}")
-                print(f"     Note: {video_notes}")
-
-        elif rear_count > 0 and front_count == 0:
-            # Only rear videos - record as partial
-            video_status = "no_front"
-            video_notes = f"Only rear videos available ({rear_count} rear, 0 front)"
-            print(f"  ⚠️  No front videos for group {group_id} ({rear_count} rear available), but GPS data is valid")
-
-        elif front_count > 0 and rear_count == 0:
-            # Only front videos - record as partial
-            video_status = "no_rear"
-            video_notes = f"Only front videos available (0 rear, {front_count} front)"
-            print(f"  ⚠️  No rear videos for group {group_id} ({front_count} front available), but GPS data is valid")
-
-        else:
-            # No videos at all - but GPS is valid so we include the trip
-            video_status = "no_videos"
-            video_notes = "No video files found for either camera"
-            print(f"  ⚠️  No videos for group {group_id}, but GPS data is valid")
-
-        # RMC timestamps are UTC; display the actual first/last GPS fixes in
-        # the host's local timezone rather than treating the camera clock as UTC.
-        start_date = all_points[0]['timestamp'].replace(tzinfo=timezone.utc).astimezone()
-        end_date = all_points[-1]['timestamp'].replace(tzinfo=timezone.utc).astimezone()
-        label = f"{start_date.strftime('%d/%m %H:%M')} → {end_date.strftime('%d/%m %H:%M')}"
-        date_str = start_date.date().isoformat()
-        stats['duration_min'] = round((all_points[-1]['timestamp'] - all_points[0]['timestamp']).total_seconds() / 60, 1)
-
-        # Prepare points for database: [lat, lon, speed_kmh, altitude, heading, time_offset_s]
-        trip_start = all_points[0]['timestamp'] if all_points else None
-        points_for_db = [
-            [p['lat'], p['lon'], p['speed_kmh'], p['altitude'], p['heading'],
-             round((p['timestamp'] - trip_start).total_seconds(), 2) if trip_start else 0.0]
-            for p in all_points
-        ]
-
-        # Build video paths based on merge success
-        video_rear_path = f'merged_videos/{group_id}_rear.mp4' if rear_ok else None
-        video_front_path = f'merged_videos/{group_id}_front.mp4' if front_ok else None
-
-        # Compute an explicit mapping for each camera. Filename timestamps use
-        # the camera clock, while RMC dates/times use the GPS clock; concatenation
-        # removes recording gaps, so elapsed GPS time alone cannot be used.
-        video_sync = build_video_sync(all_points,
-                                      rear_videos if rear_ok else [],
-                                      front_videos if front_ok else [],
-                                      extract_video_duration)
-
-        # Add idle segment detection
-        idle_segments = detect_idle_segments(all_points)
-
-        # Convert idle_segments to JSON-serializable format (remove 'points' key for output)
-        idle_segments_json = []
-        for seg in idle_segments:
-            idle_segments_json.append({
-                'start_index': seg['start_index'],
-                'end_index': seg['end_index'],
-                'duration_s': seg['duration_s'],
-                'distance_km': seg['distance_km'],
-            })
-
-        # Video duration extraction and validation
-        video_duration_rear_s = None
-        video_duration_front_s = None
-        video_duration_status = "no_video"
-
-        if video_rear_path and os.path.exists(video_rear_path):
-            video_duration_rear_s = extract_video_duration(video_rear_path)
-
-        if video_front_path and os.path.exists(video_front_path):
-            video_duration_front_s = extract_video_duration(video_front_path)
-
-        # Use rear video duration for validation (both should match)
-        if video_duration_rear_s is not None:
-            # Calculate GPS duration from timestamps
-            if all_points and all_points[0].get('timestamp') and all_points[-1].get('timestamp'):
-                gps_duration_s = (all_points[-1]['timestamp'] - all_points[0]['timestamp']).total_seconds()
-            else:
-                gps_duration_s = stats['duration_min'] * 60
-
-            video_duration_status = validate_video_gps_duration(video_duration_rear_s, gps_duration_s)
-
-            if video_duration_status == "match":
-                print(f"  ✅ Duration match: video {video_duration_rear_s:.1f}s vs GPS {gps_duration_s:.1f}s")
-            elif video_duration_status == "video_shorter":
-                gap_s = gps_duration_s - video_duration_rear_s
-                print(f"  ⚠️  Video shorter by {gap_s:.1f}s (video {video_duration_rear_s:.1f}s vs GPS {gps_duration_s:.1f}s)")
-            elif video_duration_status == "video_longer":
-                print(f"  ⚠️  Video longer than GPS (possible encoding issue)")
-
-        # Compute sparse timestamps
-        sparse_timestamps = compute_sparse_timestamps(all_points, sample_interval=10)
-
-        # Get start timestamp
-        start_timestamp = None
-        if all_points and all_points[0].get('timestamp'):
-            start_timestamp = all_points[0]['timestamp'].isoformat()
-
-        # Add to groups data
-        groups_data.append({
-            'id': group_id,
-            'label': label,
-            'date': date_str,
-            'duration_min': stats['duration_min'],
-            'distance_km': stats['distance_km'],
-            'max_speed': stats['max_speed'],
-            'avg_speed': stats['avg_speed'],
-            'points': points_for_db,
-            'video_rear': video_rear_path,
-            'video_front': video_front_path,
-            'video_status': video_status,
-            'video_notes': video_notes,
-            'idle_segments': idle_segments_json,
-            # NEW SYNC FIELDS
-            'video_duration_s': video_duration_rear_s,
-            'start_timestamp': start_timestamp,
-            'gps_points_count': len(all_points),
-            'video_duration_status': video_duration_status,
-            'video_sync': video_sync,
-            'sparse_timestamps': sparse_timestamps
-        })
+        groups_data.append(trip)
 
         valid_count += 1
         print()

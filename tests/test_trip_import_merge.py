@@ -105,6 +105,22 @@ class TestMergeReports(unittest.TestCase):
         self.assertEqual(len(view), 4)
         self.assertIn('A_NEW_R.mp4', view[0][1])
 
+    def test_report_without_sections_merges_with_marked_old(self):
+        # A trip without video writes a header-only report: no TRIP marker and no sections.
+        merged = merge_reports(report('A', 'B'), ['A', 'B'], report(), ['C'], ['A', 'B', 'C'])
+        self.assertIsNotNone(merged)
+        self.assertTrue(merged.startswith(report()))
+        self.assertLess(merged.index('TRIP: A'), merged.index('TRIP: B'))
+        self.assertEqual(merged.count('TRIP: '), 2)
+        self.assertEqual([names[0][0] for _, names in refresh_view(merged)], ['A', 'A', 'B', 'B'])
+
+    def test_header_only_old_report_is_refused_when_old_trips_have_video(self):
+        self.assertIsNone(merge_reports(report(), ['A'], report('B'), ['B'], ['A', 'B'], old_video_ids=['A']))
+
+    def test_header_only_old_report_merges_when_old_trips_have_no_video(self):
+        merged = merge_reports(report(), ['A'], report('B'), ['B'], ['A', 'B'], old_video_ids=[])
+        self.assertEqual([names[0][0] for _, names in refresh_view(merged)], ['B', 'B'])
+
     def test_unmappable_legacy_report_returns_none(self):
         # 3 sections for 2 trips and no markers: cannot tell which belongs to whom.
         text = report('A', with_marker=False) + '\n' + '\n'.join(sections('B', False)[:6])
@@ -129,6 +145,155 @@ class FakeBuild:
         return self.rc
 
 
+class TimedBuild(FakeBuild):
+    """Like FakeBuild, but every trip carries a start_timestamp and duration (UTC, minutes)."""
+
+    def __init__(self, timed, rc=0):
+        super().__init__([entry[0] for entry in timed], rc)
+        self.timed = timed
+
+    def __call__(self, cmd, cwd=None, env=None):
+        self.calls.append(cmd)
+        out = Path(cmd[4])
+        (out / 'data').mkdir(parents=True, exist_ok=True)
+        # An optional 4th item holds extra trip fields (e.g. video_rear=None for a trip without video).
+        trips = [trip(entry[0], start_timestamp=entry[1], duration_min=entry[2], **(entry[3] if len(entry) > 3 else {}))
+                 for entry in self.timed]
+        with_video = [t['id'] for t in trips if t.get('video_rear')]
+        (out / 'data/trips.json').write_text(json.dumps({'generated_at': 'new', 'trips': trips}))
+        (out / 'data/merge_report.txt').write_text(report(*with_video))
+        for i in with_video:
+            (out / 'merged_videos' / (i + '_rear.mp4')).write_bytes(b'v')
+        return 0
+
+
+class TestImportOverlap(unittest.TestCase):
+    """A day imported from NMEA and again from trajectories gets different ids for the same drive."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'data').mkdir()
+        self.tar = self.root / 'src' / '20261121090410_0060.git'
+        self.tar.parent.mkdir()
+        self.tar.write_bytes(b'x')
+        self.messages = []
+
+    def run_import(self, timed):
+        runner = TimedBuild(timed)
+        result = import_trips([str(self.tar)], '/rear', '/front', root=self.root, runner=runner,
+                              notify=self.messages.append)
+        self.assertEqual(result, 0)
+
+    def index(self):
+        return json.loads((self.root / 'data/trips.json').read_text())['trips']
+
+    def test_overlapping_old_trip_with_other_id_is_replaced_and_reported(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0), ('KEEP', '2026-11-21T20:00:00', 10.0)])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['KEEP', 'NEW'])
+        text = '\n'.join(self.messages)
+        self.assertIn('AVISO', text)
+        self.assertIn('OLD', text)
+        self.assertIn('merged_videos/OLD_rear.mp4', text)
+        self.assertNotIn('KEEP', text)
+        self.assertTrue((self.root / 'merged_videos' / 'OLD_rear.mp4').exists())  # videos are never deleted
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual(sorted(names[0][:4] for _, names in view), ['KEEP', 'KEEP', 'NEW_', 'NEW_'])
+
+    def test_adjacent_and_distant_trips_are_kept(self):
+        self.run_import([('A', '2026-11-21T12:00:00', 30.0), ('B', '2026-11-21T15:00:00', 10.0)])
+        self.messages.clear()
+        self.run_import([('N', '2026-11-21T12:30:00', 20.0)])   # starts exactly when A ends
+        self.assertEqual([t['id'] for t in self.index()], ['A', 'B', 'N'])
+        self.assertFalse([m for m in self.messages if 'substitu' in m.lower()], self.messages)
+
+    def test_old_trip_without_start_timestamp_is_never_removed(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        path = self.root / 'data/trips.json'
+        data = json.loads(path.read_text())
+        del data['trips'][0]['start_timestamp']
+        path.write_text(json.dumps(data))
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW', 'OLD'])
+
+    def test_same_id_is_replaced_without_a_notice(self):
+        self.run_import([('A', '2026-11-21T12:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T12:00:00', 31.0)])
+        self.assertEqual([(t['id'], t['duration_min']) for t in self.index()], [('A', 31.0)])
+        self.assertFalse([m for m in self.messages if 'substitu' in m.lower()], self.messages)
+
+    def test_old_trip_with_video_is_kept_over_a_new_copy_without_video(self):
+        # Re-importing a day after the footage was overwritten must not drop the trip that has video.
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0, {'video_rear': None})])
+        self.assertEqual([t['id'] for t in self.index()], ['OLD'])
+        text = '\n'.join(self.messages)
+        self.assertIn('AVISO', text)
+        self.assertIn('NEW', text)
+        self.assertIn('OLD', text)
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:3] for _, names in view], ['OLD', 'OLD'])
+
+    def test_old_trip_without_video_is_replaced_by_a_new_copy_with_video(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0, {'video_rear': None})])
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW'])
+
+    def test_header_only_old_report_with_video_trips_is_reported(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        (self.root / 'data/merge_report.txt').write_text(report())
+        self.messages.clear()
+        self.run_import([('LATER', '2026-11-21T20:00:00', 10.0)])
+        self.assertIn('relatório de junção anterior', '\n'.join(self.messages))
+
+    def test_old_trip_stays_when_one_overlapping_new_copy_has_less_video(self):
+        # A (rear only) overlaps B (no video) and C (both cameras): replacing A would drop
+        # A's footage for B's period, so A stays, B is rejected and C comes in.
+        self.run_import([('A', '2026-11-21T10:00:00', 60.0)])
+        self.messages.clear()
+        self.run_import([('B', '2026-11-21T10:00:00', 20.0, {'video_rear': None}),
+                         ('C', '2026-11-21T10:30:00', 20.0, {'video_front': 'merged_videos/C_front.mp4'})])
+        self.assertEqual([t['id'] for t in self.index()], ['A', 'C'])
+        text = '\n'.join(self.messages)
+        self.assertIn('B', text)
+        self.assertNotIn('substituída', text)
+
+    def test_same_id_reimport_without_video_keeps_the_entry_with_video(self):
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0, {'video_rear': None})])
+        self.assertEqual([t['video_rear'] for t in self.index()], ['merged_videos/A_rear.mp4'])
+        self.assertIn('AVISO', '\n'.join(self.messages))
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:1] for _, names in view], ['A', 'A'])
+
+    def test_same_id_reimport_with_fewer_cameras_reports_the_video_left_on_disk(self):
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0, {'video_front': 'merged_videos/A_front.mp4'})])
+        self.messages.clear()
+        self.run_import([('A', '2026-11-21T10:00:00', 30.0)])
+        self.assertIsNone(self.index()[0].get('video_front'))
+        self.assertIn('merged_videos/A_front.mp4', '\n'.join(self.messages))
+
+    def test_rejected_trip_videos_are_reported_as_left_on_disk(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0, {'video_front': 'merged_videos/OLD_front.mp4'})])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['OLD'])
+        text = '\n'.join(self.messages)
+        self.assertIn('merged_videos/NEW_rear.mp4', text)
+        self.assertIn('disco', text)
+
+    def test_timestamps_with_milliseconds_are_understood(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00.250000', 30.0)])
+        self.run_import([('NEW', '2026-11-21T12:10:00.5', 5.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW'])
+
+
 class TestImportTrips(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -139,8 +304,8 @@ class TestImportTrips(unittest.TestCase):
         self.tar.parent.mkdir()
         self.tar.write_bytes(b'x')
 
-    def run_import(self, ids, rc=0, **kwargs):
-        runner = FakeBuild(ids, rc)
+    def run_import(self, ids, rc=0, runner=None, **kwargs):
+        runner = runner or FakeBuild(ids, rc)
         kwargs.setdefault('notify', lambda message: None)
         result = import_trips([str(self.tar)], '/rear', '/front', root=self.root, runner=runner, **kwargs)
         return result, runner
@@ -207,9 +372,29 @@ class TestImportTrips(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(before, [(self.root / 'data' / n).read_text() for n in ('trips.json', 'merge_report.txt')])
 
+    def test_import_of_trip_without_video_keeps_old_report_sections(self):
+        self.run_import(['A1'])
+
+        class NoVideoBuild(FakeBuild):
+            def __call__(self, cmd, cwd=None, env=None):
+                out = Path(cmd[4])
+                (out / 'data').mkdir(parents=True, exist_ok=True)
+                (out / 'data/trips.json').write_text(json.dumps({'trips': [trip('B1', video_rear=None)]}))
+                (out / 'data/merge_report.txt').write_text(report())
+                return 0
+
+        messages = []
+        result, _ = self.run_import(['B1'], runner=NoVideoBuild(['B1']), notify=messages.append)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.index_ids(), ['A1', 'B1'])
+        self.assertFalse([m for m in messages if 'relat' in m.lower()], messages)
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:2] for _, names in view], ['A1', 'A1'])
+
     def test_unmappable_old_report_warns_but_index_is_merged(self):
         self.run_import(['A1'])
-        (self.root / 'data/merge_report.txt').write_text('VIDEO MERGE DEBUG REPORT\n')
+        # Truncated legacy report: one REAR section for A1, no marker, cannot be tied to the trip.
+        (self.root / 'data/merge_report.txt').write_text('VIDEO MERGE DEBUG REPORT\n' + '\n'.join(sections('A1', False)[:6]))
         messages = []
         result, _ = self.run_import(['B1'], notify=messages.append)
         self.assertEqual(result, 0)

@@ -97,8 +97,11 @@ def _locate_in_windows(windows, camera_seconds):
     return None
 
 
-def build_video_sync(points, rear_videos, front_videos, duration_fn):
-    calibration = estimate_clock_calibration(points)
+def build_video_sync(points, rear_videos, front_videos, duration_fn, calibration=None):
+    # An explicit calibration (same keys as estimate_clock_calibration) is used as-is, for
+    # points that carry no camera_segment (e.g. trajectory tracks) and cannot estimate it.
+    if calibration is None:
+        calibration = estimate_clock_calibration(points)
     offset = calibration['offset_s']
 
     def map_camera(paths):

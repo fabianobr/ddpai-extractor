@@ -37,7 +37,36 @@ Para outra data ou para processar todas sem perguntar:
 ```bash
 python3 -m src.processing.trip_import --data 2026-11-21 --todas
 python3 -m src.processing.trip_import --disco /caminho/do/disco
+python3 -m src.processing.trip_import --fonte gps   # força o GPS dos arquivos .git
 ```
+
+Por padrão (`--fonte auto`), as viagens vêm da trilha `DCIM/205trajectory` quando
+o disco a tem, o que permite listar também viagens cujo vídeo já foi sobrescrito
+pela câmera (abrem no painel como "Sem vídeo", só com mapa e linha do tempo). Use
+`--fonte trajeto` para exigir a trilha ou `--fonte gps` para usar só os `.git`.
+
+O relógio da câmera costuma estar em outro fuso que o do computador. Por padrão,
+o deslocamento é o oposto do fuso local do computador (câmera em UTC-3 e
+computador em UTC-3: `10800` segundos). Se a câmera usa um fuso diferente do
+computador (por exemplo, importando em uma máquina em UTC), defina
+`DDPAI_CAMERA_UTC_OFFSET_S` com o deslocamento da câmera em segundos:
+
+```bash
+DDPAI_CAMERA_UTC_OFFSET_S=10800 python3 -m src.processing.trip_import --data 2026-11-21
+```
+
+Os vídeos gravados com o carro parado (câmera ligada) ou em trechos muito curtos
+também entram: aparecem na lista como "parada", com o vídeo e o ponto do mapa.
+Gravações sem nenhum ponto de trajeto aparecem como "vídeo sem GPS", no ponto
+conhecido mais próximo. A listagem marca o que já está no índice ("já no
+índice"), então dá para escolher só as entradas novas.
+
+Quando o disco tem também os arquivos `.git`, o importador mede o relógio da
+trajetória contra eles e avisa se o valor padrão estiver errado. Reimportar um
+dia já importado por outra fonte substitui as viagens do mesmo período (os
+vídeos antigos não são apagados). A exceção é quando a viagem antiga tem vídeo
+de mais câmeras que a nova (por exemplo, a câmera já sobrescreveu as
+gravações): nesse caso a antiga fica e a nova é descartada, com um aviso.
 
 Viagens que atravessam a meia-noite são incluídas inteiras. A detecção usa GPS
 e descarta arquivos classificados como parados ou sem dados GPS. Depois, abra
