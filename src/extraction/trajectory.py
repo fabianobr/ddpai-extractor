@@ -280,6 +280,32 @@ def _nearest_point(stamps, points, first, last):
     return best
 
 
+def _stationary(anchor, moment):
+    """An estimated point standing still at ``anchor``'s position at ``moment``."""
+    return {'lat': anchor['lat'], 'lon': anchor['lon'], 'speed_kmh': 0.0, 'altitude': anchor['altitude'],
+            'heading': 0.0, 'timestamp': moment, 'estimated': True}
+
+
+def _cover_videos(points, windows):
+    """``points`` plus estimated still points for every second of the video ``windows`` (camera clock)
+    that has no point, at the position of the real point nearest in time; sorted by time.
+
+    The camera starts recording before the GPS has a fix, and pieces of a stop leave gaps: without
+    these points that footage could not be reached on the timeline.
+    """
+    offset = timedelta(seconds=camera_offset_s(points[0]['timestamp']))
+    stamps = [p['timestamp'] for p in points]
+    have = {_epoch_second(stamp) for stamp in stamps}
+    extra = []
+    for start, end in windows:
+        for second in range(int((end - start).total_seconds()) + 1):
+            moment = start + offset + timedelta(seconds=second)
+            if _epoch_second(moment) not in have:
+                have.add(_epoch_second(moment))
+                extra.append(_stationary(_nearest_point(stamps, points, moment, moment)[0], moment))
+    return sorted(points + extra, key=lambda p: p['timestamp'])
+
+
 def plan_entries(trajectories, rear_dir, front_dir):
     """Every archive entry of these trajectories and the card's videos, sorted by start.
 
@@ -288,9 +314,12 @@ def plan_entries(trajectories, rear_dir, front_dir):
     gap is <= STOP_GAP_S, kept only if they have videos no trip uses. ``video``: the remaining
     videos, grouped the same way, whose window is within ORPHAN_ATTACH_S of a trajectory point;
     their points (1 per second, speed 0) stand at the position of the nearest point in time.
+    Stops also get such still points for every second of their videos without a real point.
+    Estimated points carry ``estimated: True``.
     Each video file belongs to one entry at most. Videos use the default camera offset.
     """
     trajectories = [t for t in trajectories if t.points]
+    windows = {path: (start, end) for folder in (rear_dir, front_dir) for start, end, path in _video_windows(folder)}
     entries, used, trip_windows = [], set(), []
     groups = group_trajectories(trajectories)
     for group in groups:
@@ -315,7 +344,8 @@ def plan_entries(trajectories, rear_dir, front_dir):
         front = [path for path in select_videos(front_dir, start, end) if path not in used]
         if rear or front:
             used.update(rear + front)
-            entries.append(Entry('stop', trip_id(points), points, rear, front))
+            covered = _cover_videos(points, [windows[path] for path in rear + front])
+            entries.append(Entry('stop', trip_id(points), covered, rear, front))
 
     known = sorted((p for t in trajectories for p in t.points), key=lambda p: p['timestamp'])
     stamps = [p['timestamp'] for p in known]
@@ -327,9 +357,7 @@ def plan_entries(trajectories, rear_dir, front_dir):
         nearest = _nearest_point(stamps, known, first, last)
         if nearest is None or nearest[1] > ORPHAN_ATTACH_S:
             continue
-        anchor = nearest[0]
-        points = [{'lat': anchor['lat'], 'lon': anchor['lon'], 'speed_kmh': 0.0,
-                   'altitude': anchor['altitude'], 'heading': 0.0, 'timestamp': first + timedelta(seconds=i)}
+        points = [_stationary(nearest[0], first + timedelta(seconds=i))
                   for i in range(int((last - first).total_seconds()) + 1)]
         entries.append(Entry('video', start.strftime('%Y%m%d%H%M%S'), points,
                              sorted(path for camera, path in videos if camera == 'rear'),

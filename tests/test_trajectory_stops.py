@@ -84,6 +84,27 @@ class TestPlanEntries(StopsCase):
         self.assertEqual({(p['lat'], p['lon']) for p in orphan.points}, {(trip_last['lat'], trip_last['lon'])})
         self.assertEqual({p['speed_kmh'] for p in orphan.points}, {0.0})
 
+    def test_stop_points_cover_every_second_of_its_videos(self):
+        # The camera records before the GPS has a fix: those seconds must still be reachable.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for sub in ('traj', 'rear', 'front'):
+                (root / sub).mkdir()
+            write_trajectory(root / 'traj', 's', UTC + timedelta(seconds=30), 20, step_deg=0.0, speed=0.0, alt=7.0)
+            (root / 'front' / '20260101100000_0060.mp4').write_bytes(b'')
+            entries = tj.plan_entries(tj.load_trajectories(str(root / 'traj')), str(root / 'rear'), str(root / 'front'))
+        stop = entries[0]
+        self.assertEqual(stop.kind, 'stop')
+        self.assertEqual(stop.id, '20260101100030')  # the id still comes from the first real point
+        stamps = [p['timestamp'] for p in stop.points]
+        self.assertEqual(stamps[0], UTC)
+        self.assertEqual(stamps[-1], UTC + timedelta(seconds=60))
+        self.assertEqual(stamps, sorted(set(stamps)))
+        self.assertEqual(len(stop.points), 61)
+        estimated = [p for p in stop.points if p.get('estimated')]
+        self.assertEqual(len(estimated), 41)  # 0..29 s before the fix and 50..60 s after it
+        self.assertEqual({(p['lat'], p['lon'], p['altitude'], p['speed_kmh']) for p in estimated}, {(0.0, 0.0, 7.0, 0.0)})
+
     def test_far_videos_and_stops_without_footage_are_left_out(self):
         ids = [e.id for e in self.entries()]
         self.assertNotIn('20260103100000', ids)
@@ -132,7 +153,8 @@ class TestBuildStops(StopsCase):
         self.assertEqual(stop['video_sync']['clock_source'], 'trajectory')
         self.assertEqual(by_id[ORPHAN_ID]['position_source'], 'estimated')
         self.assertEqual(by_id[ORPHAN_ID]['video_status'], 'ok')
-        self.assertNotIn('position_source', stop)
+        self.assertEqual(stop['position_source'], 'partly_estimated')
+        self.assertGreater(stop['estimated_points'], 0)
         self.assertEqual(sorted(merged).count('20260101100000_0600.mp4'), 1)  # never merged twice
 
     def test_ids_limit_what_is_assembled(self):

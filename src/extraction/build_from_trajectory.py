@@ -133,8 +133,10 @@ def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids=None):
                 report_lines.append(f"  • {err}")
             continue
         trip['kind'] = entry.kind
-        if entry.kind == 'video':
-            trip['position_source'] = 'estimated'
+        estimated = sum(1 for point in points if point.get('estimated'))
+        if estimated:
+            trip['position_source'] = 'estimated' if estimated == len(points) else 'partly_estimated'
+            trip['estimated_points'] = estimated
         trip['video_sync']['clock_source'] = 'trajectory'
         trip['video_sync']['clock_check'] = calibration['clock_check']
         trip['video_sync']['clock_check_delta_s'] = calibration['clock_check_delta_s']
