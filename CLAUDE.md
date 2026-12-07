@@ -15,6 +15,8 @@ python3 -m unittest discover -s tests -v   # test suite
 
 python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk
 ./watch.sh [--parallel]                    # macOS-only SD card watcher (see Input paths)
+
+python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar   # choose trips to share and build the publish tree (uploads nothing)
 ```
 
 `./run.sh` refuses to start without `data/trips.json`. The server binds to `127.0.0.1` only. Deep link to a trip: `/web/#viagem-<id>`.
@@ -108,6 +110,12 @@ Trip id = UTC start of the first archive, `YYYYMMDDHHMMSS`. Input archives are n
 - `src/extraction/build_database_parallel.py`: same pipeline, groups merged in a thread pool (up to 4 groups x 2 cameras); **imports from `build_database`**, so shared logic and constants live only there. Run via `./tools/build_parallel.sh` (same positional args as `build.sh`).
 - `src/extraction/video_timeline.py`: `build_video_sync`, estimates the GPS (UTC) vs camera-clock offset (median per-segment offset) and maps each GPS point to a second in each merged video, with a `confidence` (`high`/`medium`/`low`).
 - `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`. Runs `build.sh` on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced, others kept), backing up the old index to `working_data/backups/`.
+- `src/sharing/` (share export, phase 1: prepares a sanitized tree to publish, never uploads; state lives in gitignored `working_data/share/`: `manifest.json`, `staging/`, `cache/`):
+  - `manifest.py`: `manifest.json` of shared entries (`trip_id`, random `share_id`, `visibility` `open`/`private`, `cameras`, `title`) plus the `published` digests; changing visibility issues a new `share_id` (the old link stops working).
+  - `export.py`: sanitized trip document (whitelisted fields only, so no `video_notes`; the trip `id` is replaced by the `share_id`, video paths by object keys) and the private index (`p/index.json`); object keys `a/` (open) and `p/` (private).
+  - `transcode.py`: cached H.264 720p, no audio, transcode of the merged videos (`ensure_transcoded`, cache key from file identity and encoder settings).
+  - `stage.py`: `resolve_entries`, `build_staging` (replaces `staging/` wholesale, hard-links or copies the cached videos), `plan_publish` (upload/delete/unchanged by digest) and `format_plan`.
+  - `share.py`: CLI, Portuguese UI. `listar`, `adicionar ID (--aberta|--privada)` (visibility is required), `alterar`, `remover`, `preparar` (never changes the manifest). `--indice` and `--pasta` work before or after the subcommand. Exit 2 on any user-facing error.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
@@ -169,6 +177,7 @@ build.sh  run.sh  watch.sh        # entry points
 AGENTS.md  LOCAL_SETUP.md  README.md  LICENSE
 src/extraction/    build_database.py, build_database_parallel.py, video_timeline.py, ddpai_route_improved.py (reference)
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
+src/sharing/       manifest.py, export.py, transcode.py, stage.py, share.py (share export CLI)
 src/video/         merge_videos.py (legacy wrapper)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh
 tests/             unittest suite (test_*.py), trip_model_cases.js, manual frontend checklist

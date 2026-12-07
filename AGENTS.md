@@ -3,7 +3,8 @@
 ## Project Structure & Module Organization
 
 `src/extraction/` contains NMEA/GPS parsing, trip grouping, and database builders;
-`src/video/` and `src/processing/` hold video merge and trip-processing helpers.
+`src/video/` and `src/processing/` hold video merge and trip-processing helpers;
+`src/sharing/` prepares trips for sharing (`python3 -m src.sharing.share`).
 The browser dashboard is the static `web/index.html`. Put Python tests in `tests/`
 using the `test_*.py` convention. Shell utilities live in `tools/`; `build.sh` and
 `run.sh` are the primary entry points. Keep personal camera inputs and generated
