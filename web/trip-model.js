@@ -54,9 +54,13 @@
         }
     }
 
+    // Entries that are not drives (trajectory source): footage while stopped or without GPS.
+    const KIND_PREFIX = { stop: 'Parada · ', video: 'Vídeo sem GPS · ' };
+
     function tripTitle(trip, timeZone) {
+        const prefix = KIND_PREFIX[trip.kind] || '';
         const start = parseUtc(trip.start_timestamp);
-        if (start === null) return trip.label;
+        if (start === null) return prefix + trip.label;
 
         const date = new Date(start);
         const weekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', timeZone }).format(date);
@@ -74,7 +78,7 @@
         }
         
         const weekdayCapitalized = weekday.charAt(0).toUpperCase() + weekday.slice(1);
-        return `${weekdayCapitalized} ${period}`;
+        return `${prefix}${weekdayCapitalized} ${period}`;
     }
 
     function indexAtElapsed(trip, seconds) {

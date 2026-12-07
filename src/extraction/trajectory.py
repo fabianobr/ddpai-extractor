@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import re
+from bisect import bisect_left
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -27,6 +28,9 @@ from src.extraction.video_timeline import estimate_clock_calibration
 logger = logging.getLogger(__name__)
 
 Trajectory = namedtuple('Trajectory', 'folder points')
+# One item of the archive: kind 'trip' (driving), 'stop' (footage while parked or a short hop) or
+# 'video' (footage with no trajectory point; ``points`` stand still at the nearest known position).
+Entry = namedtuple('Entry', 'kind id points rear front')
 
 MIN_TRAJECTORY_TRIP_KM = 2.0
 INVALID_HDOP = 99.0          # hdop >= 99 (the camera writes 99.9) marks an invalid fix
@@ -40,6 +44,8 @@ CLOCK_MAX_SAMPLES = 300
 CLOCK_MAX_SHIFT_S = 180
 CLOCK_MAX_MEDIAN_M = 30.0        # best shift must match the path this closely
 CLOCK_MIN_MATCHES = 3            # a shift needs this many overlapping points to count
+STOP_GAP_S = 300                 # leftover pieces / videos this close form one stop or video entry
+ORPHAN_ATTACH_S = 1800           # footage without GPS is kept if a trajectory point is this close
 
 _EPOCH = datetime(1970, 1, 1)
 _VIDEO_NAME = re.compile(r'^(\d{14})_(\d{4})(?:_[A-Za-z])?\.mp4$')
@@ -218,12 +224,12 @@ def trip_id(points):
     return camera_time.strftime('%Y%m%d%H%M%S')
 
 
-def select_videos(video_dir, start_cam, end_cam):
-    """Videos in ``video_dir`` whose window ``[start, start+DDDD s)`` overlaps ``[start_cam, end_cam]``.
+def _video_windows(video_dir):
+    """Sorted ``(start, end, path)`` camera-clock windows of the videos in ``video_dir``.
 
-    Names are ``YYYYMMDDHHMMSS_DDDD.mp4`` or ``..._DDDD_A.mp4``; others are ignored. Sorted by path.
+    Names are ``YYYYMMDDHHMMSS_DDDD.mp4`` or ``..._DDDD_A.mp4``; others are ignored.
     """
-    selected = []
+    windows = []
     for path in glob.glob(os.path.join(video_dir, '*.mp4')):
         match = _VIDEO_NAME.match(os.path.basename(path))
         if not match:
@@ -232,10 +238,132 @@ def select_videos(video_dir, start_cam, end_cam):
             start = datetime.strptime(match.group(1), '%Y%m%d%H%M%S')
         except ValueError:
             continue
-        end = start + timedelta(seconds=int(match.group(2)))
-        if start <= end_cam and end > start_cam:
-            selected.append(path)
-    return sorted(selected)
+        windows.append((start, start + timedelta(seconds=int(match.group(2))), path))
+    return sorted(windows)
+
+
+def select_videos(video_dir, start_cam, end_cam):
+    """Videos in ``video_dir`` whose window ``[start, start+DDDD s)`` overlaps ``[start_cam, end_cam]``.
+
+    Names are ``YYYYMMDDHHMMSS_DDDD.mp4`` or ``..._DDDD_A.mp4``; others are ignored. Sorted by path.
+    """
+    return sorted(path for start, end, path in _video_windows(video_dir) if start <= end_cam and end > start_cam)
+
+
+def _camera_window(points):
+    """Camera-clock ``(start, end)`` of points with the default offset."""
+    offset = timedelta(seconds=camera_offset_s(points[0]['timestamp']))
+    return points[0]['timestamp'] - offset, points[-1]['timestamp'] - offset
+
+
+def _blocks(items):
+    """Group ``(start, end, payload)`` items sorted by start while the gap is <= STOP_GAP_S."""
+    blocks = []
+    for item in sorted(items, key=lambda entry: entry[0]):
+        if blocks and (item[0] - blocks[-1][1]).total_seconds() <= STOP_GAP_S:
+            blocks[-1] = (blocks[-1][0], max(blocks[-1][1], item[1]), blocks[-1][2] + [item[2]])
+        else:
+            blocks.append((item[0], item[1], [item[2]]))
+    return blocks
+
+
+def _nearest_point(stamps, points, first, last):
+    """Point nearest in time to ``[first, last]`` (UTC) and its distance in seconds."""
+    best = None
+    for index in (bisect_left(stamps, first) - 1, bisect_left(stamps, first), bisect_left(stamps, last)):
+        if 0 <= index < len(points):
+            moment = stamps[index]
+            gap = 0.0 if first <= moment <= last else min(abs((moment - first).total_seconds()),
+                                                          abs((moment - last).total_seconds()))
+            if best is None or gap < best[1]:
+                best = (points[index], gap)
+    return best
+
+
+def _stationary(anchor, moment):
+    """An estimated point standing still at ``anchor``'s position at ``moment``."""
+    return {'lat': anchor['lat'], 'lon': anchor['lon'], 'speed_kmh': 0.0, 'altitude': anchor['altitude'],
+            'heading': 0.0, 'timestamp': moment, 'estimated': True}
+
+
+def _cover_videos(points, windows):
+    """``points`` plus estimated still points for every second of the video ``windows`` (camera clock)
+    that has no point, at the position of the real point nearest in time; sorted by time.
+
+    The camera starts recording before the GPS has a fix, and pieces of a stop leave gaps: without
+    these points that footage could not be reached on the timeline.
+    """
+    offset = timedelta(seconds=camera_offset_s(points[0]['timestamp']))
+    stamps = [p['timestamp'] for p in points]
+    have = {_epoch_second(stamp) for stamp in stamps}
+    extra = []
+    for start, end in windows:
+        for second in range(int((end - start).total_seconds()) + 1):
+            moment = start + offset + timedelta(seconds=second)
+            if _epoch_second(moment) not in have:
+                have.add(_epoch_second(moment))
+                extra.append(_stationary(_nearest_point(stamps, points, moment, moment)[0], moment))
+    return sorted(points + extra, key=lambda p: p['timestamp'])
+
+
+def plan_entries(trajectories, rear_dir, front_dir):
+    """Every archive entry of these trajectories and the card's videos, sorted by start.
+
+    ``trip``: ``group_trajectories`` as before, with the videos of its window. ``stop``: pieces
+    left out of the trips (parked or short) that do not overlap a trip window, grouped while the
+    gap is <= STOP_GAP_S, kept only if they have videos no trip uses. ``video``: the remaining
+    videos, grouped the same way, whose window is within ORPHAN_ATTACH_S of a trajectory point;
+    their points (1 per second, speed 0) stand at the position of the nearest point in time.
+    Stops also get such still points for every second of their videos without a real point.
+    Estimated points carry ``estimated: True``.
+    Each video file belongs to one entry at most. Videos use the default camera offset.
+    """
+    trajectories = [t for t in trajectories if t.points]
+    windows = {path: (start, end) for folder in (rear_dir, front_dir) for start, end, path in _video_windows(folder)}
+    entries, used, trip_windows = [], set(), []
+    groups = group_trajectories(trajectories)
+    for group in groups:
+        points = trip_points(group)
+        start, end = _camera_window(points)
+        rear, front = select_videos(rear_dir, start, end), select_videos(front_dir, start, end)
+        used.update(rear + front)
+        trip_windows.append((start, end))
+        entries.append(Entry('trip', trip_id(points), points, rear, front))
+
+    in_trips = {t.folder for group in groups for t in group}
+    leftovers = []
+    for trajectory in trajectories:
+        start, end = _camera_window(trajectory.points)
+        if trajectory.folder in in_trips or any(start <= t_end and t_start <= end for t_start, t_end in trip_windows):
+            continue
+        leftovers.append((start, end, trajectory))
+    for _, _, block in _blocks(leftovers):
+        points = trip_points(block)
+        start, end = _camera_window(points)
+        rear = [path for path in select_videos(rear_dir, start, end) if path not in used]
+        front = [path for path in select_videos(front_dir, start, end) if path not in used]
+        if rear or front:
+            used.update(rear + front)
+            covered = _cover_videos(points, [windows[path] for path in rear + front])
+            entries.append(Entry('stop', trip_id(points), covered, rear, front))
+
+    known = sorted((p for t in trajectories for p in t.points), key=lambda p: p['timestamp'])
+    stamps = [p['timestamp'] for p in known]
+    orphans = [(start, end, (camera, path)) for camera, folder in (('rear', rear_dir), ('front', front_dir))
+               for start, end, path in _video_windows(folder) if path not in used]
+    for start, end, videos in _blocks(orphans):
+        # camera_offset_s takes UTC: estimate it from the camera time first, then ask again.
+        offset = timedelta(seconds=camera_offset_s(start + timedelta(seconds=camera_offset_s(start))))
+        first, last = start + offset, end + offset
+        nearest = _nearest_point(stamps, known, first, last)
+        if nearest is None or nearest[1] > ORPHAN_ATTACH_S:
+            continue
+        points = [_stationary(nearest[0], first + timedelta(seconds=i))
+                  for i in range(int((last - first).total_seconds()) + 1)]
+        entries.append(Entry('video', start.strftime('%Y%m%d%H%M%S'), points,
+                             sorted(path for camera, path in videos if camera == 'rear'),
+                             sorted(path for camera, path in videos if camera == 'front')))
+    return sorted(entries, key=lambda entry: entry.points[0]['timestamp'])
 
 
 def _epoch_second(timestamp):

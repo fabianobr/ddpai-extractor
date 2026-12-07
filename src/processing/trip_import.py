@@ -143,6 +143,42 @@ def discover_trajectory_trips(root, day, zone=None):
     return trips, unreadable
 
 
+def discover_trajectory_entries(root, day, rear_dir, front_dir, zone=None):
+    """Archive entries (trips, stops with video, video without GPS) of the local day.
+
+    Returns (entries, folders, unreadable): ``traj.Entry`` items whose local start or end date is
+    ``day``; every trajectory folder of the card (the builder needs all of them so that a stop never
+    takes a video of another trip); paths of segments that failed to parse.
+    """
+    errors = []
+    trajectories = traj.load_trajectories(str(root), errors=errors)
+    entries = []
+    for entry in traj.plan_entries(trajectories, str(rear_dir), str(front_dir)):
+        start, end = entry_bounds(entry, zone)
+        if start.date() <= day <= end.date():
+            entries.append(entry)
+    unreadable = []
+    _remember(unreadable, errors)
+    return entries, [t.folder for t in trajectories], unreadable
+
+
+def entry_bounds(entry, zone=None):
+    """Local (start, end) of an entry, from the UTC time of its first and last point."""
+    return tuple(entry.points[i]['timestamp'].replace(tzinfo=timezone.utc).astimezone(zone) for i in (0, -1))
+
+
+def entry_video_label(entry):
+    """'com vídeo', 'só dianteira', 'só traseira' or 'sem vídeo' from the entry's planned videos."""
+    if entry.front and entry.rear:
+        return 'com vídeo'
+    if entry.front:
+        return 'só dianteira'
+    return 'só traseira' if entry.rear else 'sem vídeo'
+
+
+ENTRY_KIND_LABELS = {'trip': 'viagem', 'stop': 'parada', 'video': 'vídeo sem GPS'}
+
+
 def warn_unreadable_trajectories(paths, out=None):
     paths = list(dict.fromkeys(paths))
     if not paths:
@@ -234,6 +270,15 @@ def _cameras(trip):
     return sum(1 for key in ('video_front', 'video_rear') if trip.get(key))
 
 
+def _is_drive(trip):
+    return trip.get('kind', 'trip') == 'trip'
+
+
+def _comparable(trip_a, trip_b):
+    """Drives are only duplicates of drives; stop/video entries only of stop/video entries."""
+    return _is_drive(trip_a) == _is_drive(trip_b)
+
+
 def _overlaps(trip_a, trip_b):
     a, b = _trip_window(trip_a), _trip_window(trip_b)
     return a is not None and b is not None and a[0] < b[1] and b[0] < a[1]
@@ -244,10 +289,11 @@ def resolve_overlaps(old, new):
 
     Video comes first. Same id: a new copy without any video never replaces an old one with video
     (the camera overwrote the footage since). Other ids with overlapping windows (the same drive
-    from another GPS source): an old trip is replaced only if every new trip overlapping it has
-    video for at least as many cameras; otherwise it stays and the overlapping new trips with
-    fewer cameras are dropped. Trips without a usable window never overlap; touching windows do
-    not overlap either.
+    from another GPS source, or the same stop/footage under another id): an old entry is replaced
+    only if every new entry overlapping it has video for at least as many cameras; otherwise it
+    stays and the overlapping new entries with fewer cameras are dropped. Drives are only compared
+    with drives, and stop/video entries only with stop/video entries (``kind``). Entries without
+    a usable window never overlap; touching windows do not overlap either.
     """
     old_trips = (old or {}).get('trips', [])
     old_by_id = {t['id']: t for t in old_trips}
@@ -257,13 +303,13 @@ def resolve_overlaps(old, new):
     candidates = [t for t in old_trips if t['id'] not in new_ids]
     superseded = []
     for o in candidates:
-        overlapping = [n for n in new['trips'] if _overlaps(o, n)]
+        overlapping = [n for n in new['trips'] if _comparable(o, n) and _overlaps(o, n)]
         if overlapping and all(_cameras(n) >= _cameras(o) for n in overlapping):
             superseded.append(o)
     superseded_ids = {t['id'] for t in superseded}
     kept_old = [o for o in candidates if o['id'] not in superseded_ids]
     rejected += [n for n in new['trips'] if n not in rejected
-                 and any(_overlaps(o, n) and _cameras(o) > _cameras(n) for o in kept_old)]
+                 and any(_comparable(o, n) and _overlaps(o, n) and _cameras(o) > _cameras(n) for o in kept_old)]
     return superseded, rejected
 
 
@@ -358,11 +404,11 @@ def _backup(path, backup_dir, prefix, stamp):
 
 
 def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_unreadable_index=False, notify=print,
-                 source='gps', nmea_dir=None):
+                 source='gps', nmea_dir=None, ids=None):
     """Build the given GPS archives (or trajectory folders) and MERGE the result into root/data (never replace it).
 
     With source='trajeto', `paths` are trajectory folders and `nmea_dir` (optional) holds the NMEA
-    archives used to check the trajectory clock.
+    archives used to check the trajectory clock; `ids` (optional) are the entries to build.
     """
     root = Path(root)
     index_path = root / 'data/trips.json'
@@ -394,12 +440,17 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
         os.symlink(str(root / 'merged_videos'), os.path.join(out_dir, 'merged_videos'))
         for path in paths:
             os.symlink(os.path.abspath(path), os.path.join(tar_dir, os.path.basename(path)))
-        notify('Gerando GPS e vídeos para {} {}...'.format(len(paths), 'trajeto(s)' if source == 'trajeto' else 'arquivo(s)'))
+        if source == 'trajeto' and ids:
+            notify('Gerando GPS e vídeos para {} entrada(s)...'.format(len(ids)))
+        else:
+            notify('Gerando GPS e vídeos para {} {}...'.format(len(paths), 'trajeto(s)' if source == 'trajeto' else 'arquivo(s)'))
         env = os.environ.copy()
         env['PYTHONUNBUFFERED'] = '1'
         if source == 'trajeto':
             command = [sys.executable, '-m', 'src.extraction.build_from_trajectory', tar_dir,
                        str(nmea_dir) if nmea_dir else '-', str(rear), str(front), out_dir]
+            if ids:
+                command += ['--ids', ','.join(ids)]
         else:
             command = [str(root / 'build.sh'), tar_dir, str(rear), str(front), out_dir]
         rc = runner(command, cwd=str(root), env=env)
@@ -418,7 +469,7 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
             rejected_ids = {t['id'] for t in rejected}
             superseded_ids = {t['id'] for t in superseded}
             kept = sorted({o['id'] for o in old['trips'] if o['id'] not in superseded_ids
-                           for n in rejected if o['id'] == n['id'] or _overlaps(o, n)})
+                           for n in rejected if o['id'] == n['id'] or (_comparable(o, n) and _overlaps(o, n))})
             new = dict(new, trips=[t for t in new['trips'] if t['id'] not in rejected_ids])
             notify('AVISO: {} viagem(ns) desta importação não entrou(aram) no índice: o mesmo período já está lá '
                    'com vídeo de mais câmeras (provavelmente o mesmo trajeto, antes de a câmera sobrescrever as '
@@ -518,21 +569,37 @@ def main():
             print('ERRO: {}'.format(exc), file=sys.stderr)
             return 2
         print('Disco: {}\nAnalisando trajetórias da câmera para {}...'.format(disk, day), flush=True)
-        trips, unreadable = discover_trajectory_trips(str(trajectories), day)
+        trips, folders, unreadable = discover_trajectory_entries(str(trajectories), day, rear, front)
         warn_unreadable_trajectories(unreadable)
         if not trips:
             print('Nenhuma viagem detectada para essa data nas trajetórias.')
             if args.fonte == 'auto' and gps.is_dir():
                 print('Dica: este disco também tem os arquivos GPS NMEA; tente --fonte gps para usá-los.')
             return 1
+        try:
+            imported = {t['id']: t.get('kind', 'trip') for t in (load_index(ROOT / 'data/trips.json') or {}).get('trips', [])}
+        except IndexUnreadable:
+            imported = {}
+        # Same id, other kind (e.g. a footage entry named like an NMEA trip): building it would
+        # overwrite that entry's merged videos, which share the file names.
+        clashing = [entry for entry in trips if entry.id in imported and imported[entry.id] != entry.kind]
+        for entry in clashing:
+            print('AVISO: {} ({}) não será importada: o índice já tem uma entrada "{}" com o mesmo id, '
+                  'e os vídeos dela seriam sobrescritos.'.format(entry.id, ENTRY_KIND_LABELS[entry.kind],
+                                                                  ENTRY_KIND_LABELS.get(imported[entry.id], imported[entry.id])))
+        trips = [entry for entry in trips if entry not in clashing]
+        if not trips:
+            return 1
         print('\nViagens detectadas (horário local):')
-        for index, group in enumerate(trips, 1):
-            start, end = trajectory_bounds(group)
-            stats = builder.compute_trip_stats(traj.trip_points(group))
-            print('  {}. {} → {} | {:.1f} km | {}'.format(
-                index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), stats['distance_km'],
-                trajectory_video_label(group, rear, front)))
-        print('Observação: trajetos parados ou muito curtos são excluídos.')
+        for index, entry in enumerate(trips, 1):
+            start, end = entry_bounds(entry)
+            stats = builder.compute_trip_stats(entry.points)
+            kind = '' if entry.kind == 'trip' else ENTRY_KIND_LABELS[entry.kind] + ' | '
+            print('  {}. {} → {} | {}{:.1f} km | {}{}'.format(
+                index, start.strftime('%d/%m %H:%M'), end.strftime('%d/%m %H:%M'), kind, stats['distance_km'],
+                entry_video_label(entry), ' | já no índice' if entry.id in imported else ''))
+        print('Observação: trechos parados ou curtos só aparecem (como "parada") quando têm vídeo; '
+              '"vídeo sem GPS" é gravação sem trajeto, posicionada no ponto conhecido mais próximo.')
         items = trips
     else:
         files = sorted(str(path) for path in gps.glob('*.git'))
@@ -564,9 +631,9 @@ def main():
             except ValueError as exc:
                 print(exc)
     if source == 'trajeto':
-        paths = [trajectory.folder for index in selected for trajectory in items[index]]
-        return import_trips(paths, rear, front, replace_unreadable_index=args.substituir_indice_ilegivel,
-                            source='trajeto', nmea_dir=gps if gps.is_dir() else None)
+        return import_trips(folders, rear, front, replace_unreadable_index=args.substituir_indice_ilegivel,
+                            source='trajeto', nmea_dir=gps if gps.is_dir() else None,
+                            ids=[items[index].id for index in selected])
     paths = [path for index in selected for path in items[index]]
     return import_trips(paths, rear, front, replace_unreadable_index=args.substituir_indice_ilegivel)
 

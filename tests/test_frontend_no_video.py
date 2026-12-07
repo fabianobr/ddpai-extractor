@@ -48,6 +48,14 @@ assert.ok(M.routeThumbPath(trip.points, 72, 48, 60).length > 0);
 assert.ok(M.tripTitle(trip).length > 0);
 ''')
 
+    def test_stop_and_video_entries_have_their_own_title(self):
+        self.check(r'''
+assert.ok(M.tripTitle({...trip, kind: 'stop'}).startsWith('Parada · '));
+assert.ok(M.tripTitle({...trip, kind: 'video'}).startsWith('Vídeo sem GPS · '));
+assert.ok(!M.tripTitle({...trip, kind: 'trip'}).includes(' · '));
+assert.ok(!M.tripTitle(trip).includes(' · '));
+''')
+
     def test_chapters_have_no_camera_gaps_and_do_not_crash(self):
         self.check(r'''
 assert.strictEqual(M.hasFineSync(trip), false);

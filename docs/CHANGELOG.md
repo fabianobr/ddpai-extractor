@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `video_sync.clock_source` / `clock_check` fields; the trajectory clock is checked against NMEA when available
 - Dashboard: trips without video show a "Sem vídeo" quality pill and the clock source in the technical details
   (`TripModel.tripHasVideo`)
+- Video-first trajectory import: footage recorded while parked or on short hops becomes `kind: "stop"`
+  entries, and footage with no trajectory point a `kind: "video"` entry at the nearest known position;
+  `build_from_trajectory --ids`, the import listing marks entries already in the index
+
+### Fixed
+- Re-importing a period no longer replaces a trip that has video with a copy that has less video
+- Trajectory reading keeps a segment when one hdop/course/speed value is malformed
 
 ## [0.6.0] - 2026-11-22
 

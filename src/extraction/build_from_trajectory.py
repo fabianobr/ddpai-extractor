@@ -1,7 +1,8 @@
 """Build ``data/trips.json`` from the camera's own GPS tracks (``DCIM/205trajectory``).
 
-Usage: ``python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT``
-(``TAR_DIR`` may be ``-`` for none). The NMEA ``.git`` archives in ``TAR_DIR`` are only used to
+Usage: ``python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT [--ids ID,ID]``
+(``TAR_DIR`` may be ``-`` for none; ``--ids`` assembles only those entries). Besides trips, footage
+outside them becomes ``stop`` and ``video`` entries (see ``trajectory.plan_entries``). The NMEA ``.git`` archives in ``TAR_DIR`` are only used to
 check the trajectory clock; the trips themselves come from the trajectory points.
 ``build`` takes explicit paths and never uses the ``sys.argv`` globals of ``build_database``.
 """
@@ -12,8 +13,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 from src.extraction import build_database as bd
-from src.extraction.trajectory import (CameraOffsetError, camera_offset_s, check_clock, group_trajectories,
-                                       load_trajectories, select_videos, trip_id, trip_points)
+from src.extraction.trajectory import (CameraOffsetError, camera_offset_s, check_clock, load_trajectories,
+                                       plan_entries, select_videos)
 
 CLOCK_WIDE_WINDOW = timedelta(days=1)       # archive search margin when the default offset may be wrong
 CLOCK_UTC_MARGIN = timedelta(minutes=5)    # NMEA points kept around the trip (true UTC time)
@@ -57,19 +58,21 @@ def _camera_window(points, offset):
             points[-1]['timestamp'] - timedelta(seconds=offset))
 
 
-def build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
+def build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids=None):
     """Write ``OUT/data/trips.json``, the merge report and merged videos.
 
+    ``ids`` (optional) limits the entries that are assembled; all trajectories are still read so
+    that videos of the other trips are never taken by a stop.
     Returns 0, 1 without trips, or 2 when ``DDPAI_CAMERA_UTC_OFFSET_S`` is invalid.
     """
     try:
-        return _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir)
+        return _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids)
     except CameraOffsetError as error:
         print("ERRO: %s" % error, file=sys.stderr)
         return 2
 
 
-def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
+def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids=None):
     if tar_dir == '-':
         tar_dir = None
     merged_dir = os.path.join(out_dir, 'merged_videos')
@@ -85,48 +88,65 @@ def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
 
     print("Lendo trajetórias de %s ..." % traj_dir)
     trajectory_errors = []
-    groups = group_trajectories(load_trajectories(traj_dir, errors=trajectory_errors))
+    entries = plan_entries(load_trajectories(traj_dir, errors=trajectory_errors), rear_dir, front_dir)
     _warn_unreadable("segmentos de trajetória ilegíveis", trajectory_errors)
-    print("  %d viagem(ns) detectada(s)" % len(groups))
+    # Videos planned for stop/video entries never go to a trip, even when the measured clock
+    # widens the trip window over them.
+    others = {path for entry in entries if entry.kind != 'trip' for path in entry.rear + entry.front}
+    if ids is not None:
+        wanted = set(ids)
+        entries = [entry for entry in entries if entry.id in wanted]
+    print("  %d viagem(ns), %d parada(s) com vídeo, %d trecho(s) de vídeo sem GPS"
+          % tuple(sum(entry.kind == kind for entry in entries) for kind in ('trip', 'stop', 'video')))
 
     os.makedirs(merged_dir, exist_ok=True)
     merge_info = []
     unreadable_tars = []
     archive_cache = {}
     trips = []
-    for group in groups:
-        points = trip_points(group)
+    for entry in entries:
+        points = entry.points
         offset = camera_offset_s(points[0]['timestamp'])
-        start_cam, end_cam = _camera_window(points, offset)
-        group_id = trip_id(points)
-        utc_range = (points[0]['timestamp'] - CLOCK_UTC_MARGIN, points[-1]['timestamp'] + CLOCK_UTC_MARGIN)
-
-        nmea = _nmea_points(tar_dir, start_cam, end_cam, unreadable_tars, utc_range, archive_cache)
-        calibration = check_clock(points, nmea, offset)
-        if calibration['clock_check'] != 'nmea' and tar_dir:
-            # The default offset may be wrong (host zone differs from the camera zone), which would
-            # hide the right archives: search a wide window and let check_clock measure it.
-            nmea = _nmea_points(tar_dir, start_cam - CLOCK_WIDE_WINDOW, end_cam + CLOCK_WIDE_WINDOW,
-                                unreadable_tars, utc_range, archive_cache)
+        group_id = entry.id
+        if entry.kind == 'trip':
+            start_cam, end_cam = _camera_window(points, offset)
+            utc_range = (points[0]['timestamp'] - CLOCK_UTC_MARGIN, points[-1]['timestamp'] + CLOCK_UTC_MARGIN)
+            nmea = _nmea_points(tar_dir, start_cam, end_cam, unreadable_tars, utc_range, archive_cache)
             calibration = check_clock(points, nmea, offset)
-        if calibration['clock_check'] == 'nmea':
-            start_cam, end_cam = _camera_window(points, calibration['offset_s'])
-        rear = select_videos(rear_dir, start_cam, end_cam)
-        front = select_videos(front_dir, start_cam, end_cam)
+            if calibration['clock_check'] != 'nmea' and tar_dir:
+                # The default offset may be wrong (host zone differs from the camera zone), which would
+                # hide the right archives: search a wide window and let check_clock measure it.
+                nmea = _nmea_points(tar_dir, start_cam - CLOCK_WIDE_WINDOW, end_cam + CLOCK_WIDE_WINDOW,
+                                    unreadable_tars, utc_range, archive_cache)
+                calibration = check_clock(points, nmea, offset)
+            if calibration['clock_check'] == 'nmea':
+                start_cam, end_cam = _camera_window(points, calibration['offset_s'])
+            rear = [path for path in select_videos(rear_dir, start_cam, end_cam) if path not in others]
+            front = [path for path in select_videos(front_dir, start_cam, end_cam) if path not in others]
+        else:
+            # Stops and footage without GPS: nothing moves to measure the clock against.
+            calibration = check_clock(points, [], offset)
+            rear, front = entry.rear, entry.front
 
         trip = bd.assemble_trip(group_id, points, rear, front, merged_dir, merge_info,
-                                calibration=calibration)
+                                calibration=calibration, require_motion=entry.kind == 'trip')
         if trip is None:
             report_lines.append(f"\nGROUP: {group_id} - SKIPPED (GPS validation failed)")
             for err in bd.validate_gps(points):
                 report_lines.append(f"  • {err}")
             continue
+        trip['kind'] = entry.kind
+        estimated = sum(1 for point in points if point.get('estimated'))
+        if estimated:
+            trip['position_source'] = 'estimated' if estimated == len(points) else 'partly_estimated'
+            trip['estimated_points'] = estimated
         trip['video_sync']['clock_source'] = 'trajectory'
         trip['video_sync']['clock_check'] = calibration['clock_check']
         trip['video_sync']['clock_check_delta_s'] = calibration['clock_check_delta_s']
         trips.append(trip)
-        print("Viagem %s: %.1f km, %d vídeo(s) dianteiro(s), %d traseiro(s), relógio %s"
-              % (group_id, trip['distance_km'], len(front), len(rear), calibration['confidence']))
+        print("%s %s: %.1f km, %d vídeo(s) dianteiro(s), %d traseiro(s), relógio %s"
+              % ({'trip': 'Viagem', 'stop': 'Parada', 'video': 'Vídeo sem GPS'}[entry.kind], group_id,
+                 trip['distance_km'], len(front), len(rear), calibration['confidence']))
 
     _warn_unreadable("arquivos .git ilegíveis", unreadable_tars)
     if not trips:
@@ -144,12 +164,16 @@ def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir):
 
 
 def main(argv=None):
-    args = sys.argv[1:] if argv is None else argv
+    args = list(sys.argv[1:] if argv is None else argv)
+    ids = None
+    if len(args) == 7 and args[5] == '--ids':
+        ids = [value for value in args[6].split(',') if value]
+        args = args[:5]
     if len(args) != 5:
-        print("Uso: python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT "
+        print("Uso: python3 -m src.extraction.build_from_trajectory TRAJ_DIR TAR_DIR REAR FRONT OUT [--ids ID,ID] "
               "(TAR_DIR pode ser '-')")
         return 2
-    return build(*args)
+    return build(*args, ids=ids)
 
 
 if __name__ == '__main__':
