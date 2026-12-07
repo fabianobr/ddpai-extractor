@@ -363,7 +363,26 @@ li[data-type=start] .dot, li[data-type=end] .dot { background: var(--ink); borde
   <div class="state" role="alert">
     <h1 class="disp">Não foi possível abrir as viagens</h1>
     <p id="fatal-reason"></p>
-    <p>Confira se o servidor local está rodando (<span style="white-space:nowrap">./run.sh</span>) e recarregue a página.</p>
+    <p id="fatal-hint-local">Confira se o servidor local está rodando (<span style="white-space:nowrap">./run.sh</span>) e recarregue a página.</p>
+    <p id="fatal-hint-share" hidden>Tente recarregar a página.</p>
+  </div>
+</main>
+<main id="share-empty-state" class="wrap" hidden>
+  <div class="state">
+    <h1 class="disp">Nenhuma viagem compartilhada ainda</h1>
+  </div>
+</main>
+<main id="login-state" class="wrap" hidden>
+  <div class="state">
+    <h1 class="disp">Viagens compartilhadas</h1>
+    <p>Para ver as viagens compartilhadas com você, entre com o seu e-mail ou com a sua conta Google.</p>
+    <div class="row"><a class="btn primary" id="login-link" href="/p/entrar">Entrar</a></div>
+  </div>
+</main>
+<main id="missing-state" class="wrap" hidden>
+  <div class="state">
+    <h1 class="disp">Este link não está mais disponível</h1>
+    <p>A viagem pode ter sido retirada do compartilhamento ou o link mudou. Peça um link novo a quem compartilhou.</p>
   </div>
 </main>
 
@@ -506,8 +525,12 @@ li[data-type=start] .dot, li[data-type=end] .dot { background: var(--ink); borde
 
 <script src="trip-model.js"></script>
 <script src="video-sync.js"></script>
+<script src="share-config.js"></script>
+<script src="share-mode.js"></script>
 <script>
 'use strict';
+// Modo compartilhado: servido pelo Worker com SHARE_CONFIG.mode === 'share'. Localmente SHARE_CONFIG é null.
+const SHARED = !!(window.SHARE_CONFIG && window.SHARE_CONFIG.mode === 'share');
 const CAMERAS = ['front', 'rear'];
 const CAMERA_NAMES = {front: 'dianteira', rear: 'traseira'};
 const CHAPTER_ICONS = {start: 'flag', end: 'finish', stop: 'stop', max: 'gauge', climb: 'climb', descent: 'descent', gap: 'nofilm'};
@@ -661,7 +684,8 @@ function setupPopover(button, panel, onOpen) {
 
 /* ---------- cabeçalho e seletor de viagens ---------- */
 function renderHeader(trip) {
-    $('trip-title').textContent = TripModel.tripTitle(trip);
+    const title = ShareMode.displayTitle(trip, TripModel.tripTitle(trip));
+    $('trip-title').textContent = title;
     $('trip-sub').textContent = tripSubtitle(trip);
     const stats = [
         [`${formatNumber(trip.distance_km, 1)} km`, 'distância'],
@@ -670,7 +694,7 @@ function renderHeader(trip) {
         [`${formatNumber(trip.avg_speed)} km/h`, 'média']
     ];
     $('kpis').innerHTML = stats.map(([value, label]) => `<div><b>${value}</b><span>${label}</span></div>`).join('');
-    document.title = `${TripModel.tripTitle(trip)} — Diário de viagens`;
+    document.title = `${title} — Diário de viagens`;
     const quality = qualityFor(trip);
     $('quality-pill').dataset.tone = quality.tone;
     $('quality-text').textContent = quality.label;
@@ -685,7 +709,8 @@ function renderTripPicker() {
     let lastDay = null;
     order.forEach(i => {
         const trip = trips[i];
-        const first = TripModel.wallClockAt(trip, 0);
+        const summary = !Array.isArray(trip.points);   // item do índice compartilhado, ainda sem pontos
+        const first = summary ? startMs(trip) : TripModel.wallClockAt(trip, 0);
         const day = first === null ? 'Sem data' : dayLabel(first);
         if (day !== lastDay) {
             lastDay = day;
@@ -697,12 +722,15 @@ function renderTripPicker() {
         item.type = 'button';
         item.className = 'trip-item';
         if (i === tripIndex) item.setAttribute('aria-current', 'true');
-        const thumb = TripModel.routeThumbPath(trip.points, 72, 48, 60);
-        const quality = qualityFor(trip);
-        const span = first === null ? '' : `${clockAt(trip, 0).slice(0, 5)} às ${clockAt(trip, trip.points.length - 1).slice(0, 5)}`;
+        const thumb = summary ? '' : TripModel.routeThumbPath(trip.points, 72, 48, 60);
+        const quality = summary ? null : qualityFor(trip);
+        const span = first === null ? ''
+            : summary ? `${TripModel.formatClock(first).slice(0, 5)} às ${TripModel.formatClock(first + trip.duration_min * 60000).slice(0, 5)}`
+            : `${clockAt(trip, 0).slice(0, 5)} às ${clockAt(trip, trip.points.length - 1).slice(0, 5)}`;
+        const qmini = quality ? `<span class="qmini" data-tone="${quality.tone}"><svg class="i" aria-hidden="true"><use href="${QUALITY_ICONS[quality.tone]}"/></svg>${quality.label}</span>` : '';
         item.innerHTML = `<svg class="thumb" viewBox="0 0 72 48" aria-hidden="true"><path d="${thumb}"/></svg>` +
-            `<span><b>${TripModel.tripTitle(trip)}</b><span class="meta">${span ? span + ' · ' : ''}${formatNumber(trip.distance_km, 1)} km · ${TripModel.formatDuration(trip.duration_min * 60)}</span>` +
-            `<span class="qmini" data-tone="${quality.tone}"><svg class="i" aria-hidden="true"><use href="${QUALITY_ICONS[quality.tone]}"/></svg>${quality.label}</span></span>`;
+            `<span><b>${ShareMode.displayTitle(trip, TripModel.tripTitle(trip))}</b><span class="meta">${span ? span + ' · ' : ''}${formatNumber(trip.distance_km, 1)} km · ${TripModel.formatDuration(trip.duration_min * 60)}</span>` +
+            qmini + `</span>`;
         item.addEventListener('click', () => {
             closePopovers();
             selectTrip(i);
@@ -789,12 +817,13 @@ function loadTripVideos(trip) {
         delete video.dataset.lazySrc;
         video.removeAttribute('src');
         video.load();
-        if (trip['video_' + camera]) video.dataset.lazySrc = '../' + trip['video_' + camera];
+        const url = ShareMode.assetUrl(trip['video_' + camera], SHARED);   // null: sem arquivo (ou caminho inválido)
+        if (url) video.dataset.lazySrc = url;
         else delete video.dataset.lazySrc;
         video.defaultPlaybackRate = currentRate;
         video.playbackRate = currentRate;
         hideLoading(video);
-        cameraFlags[camera] = {nofile: !trip['video_' + camera]};
+        cameraFlags[camera] = {nofile: !url};
         renderCameraNote(camera);
     });
     const anyVideo = CAMERAS.some(hasVideo);
@@ -1495,11 +1524,11 @@ function qualityFor(trip) {
 
 function renderTechDetails(trip) {
     const sync = trip.video_sync;
+    // nomes de arquivo e observações são do dono: não aparecem no modo compartilhado
     const rows = [
-        ['Vídeo dianteiro', trip.video_front || 'sem arquivo'],
-        ['Vídeo traseiro', trip.video_rear || 'sem arquivo'],
+        ...(SHARED ? [] : [['Vídeo dianteiro', trip.video_front || 'sem arquivo'], ['Vídeo traseiro', trip.video_rear || 'sem arquivo']]),
         ['Situação do vídeo', trip.video_status || 'desconhecida'],
-        ['Observações', trip.video_notes || 'nenhuma'],
+        ...(SHARED ? [] : [['Observações', trip.video_notes || 'nenhuma']]),
         ['Pontos de GPS', formatNumber(trip.points.length)],
         ['Duração do vídeo', trip.video_duration_s ? `${formatElapsed(trip.video_duration_s)} (GPS: ${formatElapsed(trip.duration_min * 60)})` : 'não informada'],
         ['Fonte do relógio', !sync ? 'não informada' : sync.clock_source === 'trajectory' ? `trajeto da câmera, conferência com o NMEA: ${sync.clock_check === 'nmea' ? 'feita' : 'não feita'}` : 'GPS (NMEA)'],
@@ -1523,9 +1552,55 @@ function togglePanel(button, panel) {
 }
 
 /* ---------- viagem atual ---------- */
-function selectTrip(index, updateHash = true) {
+/* Modo compartilhado: o índice só traz resumos; os pontos vêm do arquivo da entrada, na primeira vez que ela é aberta. */
+class EntryError extends Error {
+    constructor(outcome, message) {
+        super(message);
+        this.outcome = outcome;   // 'login' | 'missing' | 'error'
+    }
+}
+
+const entryCache = new Map();   // id da entrada -> viagem completa
+let selectToken = 0;            // só a última escolha desenha
+let requestedIndex = -1;        // escolha mais recente, mesmo antes de a entrada terminar de carregar
+
+async function loadEntry(item) {
+    if (entryCache.has(item.id)) return entryCache.get(item.id);
+    const url = ShareMode.assetUrl(item.data, true);
+    if (!url) throw new EntryError('error', 'o índice aponta para um arquivo inválido');
+    const res = await fetch(url, {redirect: 'manual', credentials: 'same-origin'});
+    const outcome = ShareMode.fetchOutcome(res);
+    if (outcome !== 'ok') throw new EntryError(outcome, `o servidor respondeu ${res.status} ao buscar a viagem`);
+    const doc = await res.json();
+    const trip = doc && Array.isArray(doc.trips) ? doc.trips[0] : null;
+    if (!trip || !Array.isArray(trip.points) || trip.points.length < 2) throw new EntryError('error', 'a viagem compartilhada está incompleta');
+    entryCache.set(item.id, trip);
+    return trip;
+}
+
+function showEntryFailure(error, item) {
+    if (error instanceof EntryError && error.outcome === 'login') showLoginState(item.visibility === 'private' ? item.id : null);
+    else if (error instanceof EntryError && error.outcome === 'missing') showMissingState();
+    else showFatalState(error);
+}
+
+/* Devolve true quando a viagem foi desenhada (false: falhou ou outra escolha chegou depois). */
+async function selectTrip(index, updateHash = true) {
+    const token = ++selectToken;
+    requestedIndex = index;
+    const item = trips[index];
+    let trip = item;
+    if (SHARED && !Array.isArray(item.points)) {
+        try {
+            trip = await loadEntry(item);
+        } catch (error) {
+            if (token === selectToken) showEntryFailure(error, item);
+            return false;
+        }
+        if (token !== selectToken) return false;
+    }
     tripIndex = index;
-    currentTrip = trips[index];
+    currentTrip = trip;
     playIndex = 0;
     routeStart = null;
     routeEnd = null;
@@ -1544,7 +1619,8 @@ function selectTrip(index, updateHash = true) {
     resetMapCoordinate();
     updateRouteSelection();
     drawDone(0);
-    if (updateHash) location.hash = 'viagem-' + currentTrip.id;
+    if (updateHash) location.hash = SHARED ? ShareMode.hashFor(item).slice(1) : 'viagem-' + currentTrip.id;
+    return true;
 }
 
 /* ---------- inicialização ---------- */
@@ -1556,7 +1632,41 @@ async function loadDatabase() {
     return (db.trips || []).filter(trip => Array.isArray(trip.points) && trip.points.length >= 2);
 }
 
+/* Telas cheias do modo compartilhado (login, link indisponível): saem do app, que pode estar aberto numa entrada. */
+function leaveApp() {
+    $('app').hidden = true;
+    CAMERAS.forEach(camera => cameraVideo(camera).pause());
+}
+
+function showLoginState(id) {
+    leaveApp();
+    $('login-link').setAttribute('href', ShareMode.loginUrl(id));
+    $('login-state').hidden = false;
+}
+
+function showMissingState() {
+    leaveApp();
+    $('missing-state').hidden = false;
+}
+
+async function loadShared(plan) {
+    const res = await fetch(plan.url, {redirect: 'manual', credentials: 'same-origin'});
+    const outcome = ShareMode.fetchOutcome(res);
+    if (outcome === 'error') throw new Error(`o servidor respondeu ${res.status} ao buscar ${plan.url}`);
+    if (outcome !== 'ok') return {outcome};
+    const doc = await res.json();
+    const raw = Array.isArray(doc && doc.trips) ? doc.trips : [];
+    const list = plan.source === 'open'
+        ? raw.filter(trip => trip && Array.isArray(trip.points) && trip.points.length >= 2).map(trip => ({...trip, visibility: 'open'}))
+        : raw.filter(item => item && typeof item.id === 'string');
+    return {outcome, list};
+}
+
 function showEmptyState() {
+    if (SHARED) {
+        $('share-empty-state').hidden = false;
+        return;
+    }
     $('empty-state').hidden = false;
     $('copy-import').addEventListener('click', async () => {
         const copied = await copyText($('import-command').textContent);
@@ -1566,6 +1676,11 @@ function showEmptyState() {
 
 function showFatalState(error) {
     $('fatal-reason').textContent = `Motivo: ${error && error.message ? error.message : 'erro desconhecido'}.`;
+    if (SHARED) {
+        leaveApp();
+        $('fatal-hint-local').hidden = true;
+        $('fatal-hint-share').hidden = false;
+    }
     $('fatal-state').hidden = false;
 }
 
@@ -1625,10 +1740,17 @@ function wireControls() {
     });
     $('map-expand').addEventListener('click', toggleMapExpand);
     addEventListener('hashchange', () => {
-        const match = /^#viagem-(.+)$/.exec(location.hash);
-        if (!trips.length || !match) return;
-        const wanted = trips.findIndex(trip => String(trip.id) === decodeURIComponent(match[1]));
-        if (wanted >= 0 && wanted !== tripIndex) selectTrip(wanted, false);   // id desconhecido: ignora
+        if (!trips.length) return;
+        let wanted = -1;
+        if (SHARED) {
+            const parsed = ShareMode.parseHash(location.hash);
+            if (parsed.kind === 'open' || parsed.kind === 'private') wanted = trips.findIndex(trip => trip.id === parsed.id);
+        } else {
+            const match = /^#viagem-(.+)$/.exec(location.hash);
+            if (!match) return;
+            wanted = trips.findIndex(trip => String(trip.id) === decodeURIComponent(match[1]));
+        }
+        if (wanted >= 0 && wanted !== requestedIndex) selectTrip(wanted, false);   // id desconhecido: ignora
     });
 }
 
@@ -1637,8 +1759,34 @@ async function init() {
     darkQuery.addEventListener('change', applyTheme);
     applyTheme();
     syncState.mode = storage.get('syncMode') === 'independent' ? 'independent' : 'linked';
+    let sharedPlan = null;
+    let sharedStart = null;
     try {
-        trips = await loadDatabase();
+        if (SHARED) {
+            sharedPlan = ShareMode.bootPlan(window.SHARE_CONFIG, location.hash);
+            if (sharedPlan.source === 'missing') {
+                showMissingState();
+                return;
+            }
+            const loaded = await loadShared(sharedPlan);
+            if (loaded.outcome === 'login') {
+                showLoginState(sharedPlan.id);
+                return;
+            }
+            if (loaded.outcome === 'missing') {
+                if (sharedPlan.source === 'open') showMissingState();
+                else showEmptyState();
+                return;
+            }
+            trips = loaded.list;
+            sharedStart = ShareMode.selectInitial(trips, sharedPlan.id, startMs);
+            if (sharedStart.kind === 'missing') {
+                showMissingState();
+                return;
+            }
+        } else {
+            trips = await loadDatabase();
+        }
     } catch (error) {
         showFatalState(error);
         return;
@@ -1669,8 +1817,9 @@ async function init() {
         () => (currentTrip && currentTrip.video_sync && !TripModel.hasFineSync(currentTrip) ? {...currentTrip, video_sync: null} : currentTrip));
     wireControls();
     updateSyncLock();
-    selectTrip(initialTripIndex(trips), false);
-    history.replaceState(null, '', '#viagem-' + currentTrip.id);   // sem nova entrada no histórico
+    const first = SHARED ? sharedStart.index : initialTripIndex(trips);
+    if (!await selectTrip(first, false)) return;   // modo compartilhado: a entrada pode pedir login ou ter sumido
+    history.replaceState(null, '', SHARED ? ShareMode.hashFor(trips[first]) : '#viagem-' + currentTrip.id);   // sem nova entrada no histórico
 }
 
 init();

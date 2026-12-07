@@ -50,6 +50,21 @@
         return typeof t === 'string' && t.trim() !== '' ? t.trim() : fallback;
     }
 
+    // Primeira entrada a mostrar: a do link (id) ou a mais recente. Id pedido e ausente: 'missing'.
+    function selectInitial(items, id, startMs) {
+        const start = typeof startMs === 'function' ? startMs : (item => Date.parse(item.start_timestamp));
+        if (id) {
+            const found = items.findIndex(item => item.id === id);
+            return found >= 0 ? {kind: 'ok', index: found} : {kind: 'missing'};
+        }
+        if (!items.length) return {kind: 'empty'};
+        let newest = 0;
+        items.forEach((item, i) => {
+            if ((start(item) || 0) > (start(items[newest]) || 0)) newest = i;
+        });
+        return {kind: 'ok', index: newest};
+    }
+
     const api = {
         parseHash,
         isShareKey,
@@ -58,7 +73,8 @@
         fetchOutcome,
         loginUrl,
         hashFor,
-        displayTitle
+        displayTitle,
+        selectInitial
     };
 
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

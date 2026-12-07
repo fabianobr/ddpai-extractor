@@ -43,6 +43,17 @@ const cases = {
         assert.strictEqual(S.fetchOutcome({ok: true, status: 200, type: 'basic'}), 'ok');
         assert.strictEqual(S.fetchOutcome({ok: false, status: 500, type: 'basic'}), 'error');
     },
+    initial() {
+        const a = {id: SID, start_timestamp: '2026-01-01T10:00:00Z'};
+        const b = {id: 'ZyXwVuTsRqPoNmLkJiHgFe', start_timestamp: '2026-01-02T10:00:00Z'};
+        const c = {id: 'AAAAAAAAAAAAAAAAAAAAAA', start_timestamp: null};
+        assert.deepStrictEqual(S.selectInitial([], null), {kind: 'empty'});
+        assert.deepStrictEqual(S.selectInitial([a, b, c], null), {kind: 'ok', index: 1});   // mais recente
+        assert.deepStrictEqual(S.selectInitial([a, b, c], SID), {kind: 'ok', index: 0});
+        assert.deepStrictEqual(S.selectInitial([c], null), {kind: 'ok', index: 0});         // sem data
+        assert.deepStrictEqual(S.selectInitial([a, b], 'QQQQQQQQQQQQQQQQQQQQQQ'), {kind: 'missing'});
+        assert.deepStrictEqual(S.selectInitial([], SID), {kind: 'missing'});
+    },
     titles() {
         assert.strictEqual(S.displayTitle({title: '  Serra  '}, 'x'), 'Serra');
         for (const t of [undefined, null, '', '   ', 5]) assert.strictEqual(S.displayTitle({title: t}, 'Fallback'), 'Fallback');
