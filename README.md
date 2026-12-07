@@ -58,7 +58,9 @@ DDPAI_CAMERA_UTC_OFFSET_S=10800 python3 -m src.processing.trip_import --data 202
 Quando o disco tem também os arquivos `.git`, o importador mede o relógio da
 trajetória contra eles e avisa se o valor padrão estiver errado. Reimportar um
 dia já importado por outra fonte substitui as viagens do mesmo período (os
-vídeos antigos não são apagados).
+vídeos antigos não são apagados). A exceção é quando a viagem antiga tem vídeo
+de mais câmeras que a nova (por exemplo, a câmera já sobrescreveu as
+gravações): nesse caso a antiga fica e a nova é descartada, com um aviso.
 
 Viagens que atravessam a meia-noite são incluídas inteiras. A detecção usa GPS
 e descarta arquivos classificados como parados ou sem dados GPS. Depois, abra

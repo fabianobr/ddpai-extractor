@@ -42,6 +42,17 @@ class CheckClockTests(unittest.TestCase):
         for key in ('offset_spread_s', 'offset_typical_spread_s', 'offset_outlier_segments'):
             self.assertIn(key, result)
 
+    def test_far_nmea_points_do_not_crowd_out_the_trip(self):
+        # NMEA archives may reach far beyond the trip; only points near it may be sampled.
+        far = []
+        for point in _nmea(10849, seconds=6000):
+            segment = datetime.strptime(point['camera_segment'], '%Y%m%d%H%M%S') + timedelta(hours=2)
+            far.append(dict(point, timestamp=point['timestamp'] + timedelta(hours=2), lat=1.0,
+                            camera_segment=segment.strftime('%Y%m%d%H%M%S')))
+        result = check_clock(_trajectory(), far + _nmea(10849, seconds=40), DEFAULT_OFFSET)
+        self.assertEqual(result['clock_check'], 'nmea')
+        self.assertEqual(result['offset_s'], 10800)
+
     def test_disagreeing_clock_is_low(self):
         out = io.StringIO()
         with redirect_stdout(out):

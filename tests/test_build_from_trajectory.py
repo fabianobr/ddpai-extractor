@@ -179,6 +179,36 @@ class TestNmeaClockCheck(BuildFromTrajectoryCase):
         self.assertEqual(sync['clock_offset_s'], 10805.0)
 
 
+class TestNmeaWholeArchives(BuildFromTrajectoryCase):
+    def test_archives_touching_the_trip_are_passed_whole(self):
+        # Clipping an archive at the margin would make its first fixes look late (bad calibration).
+        self.add_moving_trajectory()
+        tar_dir = Path(self._tmp.name) / 'tar'
+        tar_dir.mkdir()
+        near = TRIP_ID + '_0600.git'
+        away = '20260101100500_0060.git'  # inside the camera window, but its fixes are hours away
+        for name in (near, away):
+            (tar_dir / name).write_bytes(b'')
+        early = {'timestamp': START_UTC - timedelta(minutes=10), 'lat': 0.0, 'lon': 0.0, 'speed_kmh': 50.0}
+        inside = {'timestamp': START_UTC, 'lat': 0.0, 'lon': 0.0, 'speed_kmh': 50.0}
+        far = {'timestamp': START_UTC + timedelta(hours=5), 'lat': 0.0, 'lon': 0.0, 'speed_kmh': 50.0}
+        seen = {}
+
+        def fake_extract(path, errors=None):
+            return [early, inside] if os.path.basename(path) == near else [far]
+
+        def fake_check(points, nmea_points, default_offset_s):
+            seen['nmea'] = nmea_points
+            return {'offset_s': 10800.0, 'offset_spread_s': 0.0, 'offset_typical_spread_s': 0.0,
+                    'offset_outlier_segments': 0, 'offset_samples': 1, 'confidence': 'high',
+                    'clock_check': 'nmea', 'clock_check_delta_s': 0.0}
+
+        with mock.patch.object(bt.bd, 'extract_gps_from_tar', side_effect=fake_extract), \
+                mock.patch.object(bt, 'check_clock', side_effect=fake_check):
+            self.assertEqual(self.run_build(str(tar_dir)), 0)
+        self.assertEqual(seen['nmea'], [early, inside])
+
+
 NMEA_LAG_S = 49  # the same place shows up this many seconds later in the NMEA track
 
 

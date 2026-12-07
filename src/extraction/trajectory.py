@@ -55,38 +55,52 @@ def _utc_from_ms(ms):
     return _EPOCH + timedelta(milliseconds=ms)
 
 
+def _item(values, i):
+    """``values[i]``, or ``None`` when the array is missing or shorter than the coordinates."""
+    return values[i] if isinstance(values, list) and i < len(values) else None
+
+
+def _number_or_zero(value):
+    return float(value) if _is_number(value) else 0.0
+
+
 def _segment_points(path):
-    """Parse one segment file into point dicts (invalid fixes dropped). Raises on unreadable data."""
+    """Parse one segment file into point dicts (invalid fixes dropped). Raises on unreadable data.
+
+    A bad value in one point (non-numeric speed/course/hdop, short property arrays) affects only
+    that point; only a missing time or position drops it.
+    """
     with gzip.open(path, 'rt', encoding='utf-8') as handle:
         collection = json.load(handle)
     points = []
     for feature in collection['features']:
         coordinates = feature['geometry']['coordinates']
         props = feature['properties']
-        count = len(coordinates)
         stamps = props['ts']
-        speeds = props.get('speed') or [0.0] * count
-        courses = props.get('course') or [0.0] * count
-        hdops = props.get('hdop') or [0.0] * count
-        sats = props.get('sat') or [1] * count
-        for i in range(count):
-            if hdops[i] is not None and hdops[i] >= INVALID_HDOP:
+        speeds, courses = props.get('speed'), props.get('course')
+        hdops, sats = props.get('hdop'), props.get('sat')
+        for i, coordinate in enumerate(coordinates):
+            hdop = _item(hdops, i)
+            if _is_number(hdop) and hdop >= INVALID_HDOP:
                 continue
-            if sats[i] == 0:
+            if _item(sats, i) == 0:
                 continue
-            lon, lat = coordinates[i][0], coordinates[i][1]
-            if not (_is_number(stamps[i]) and _is_number(lat) and _is_number(lon)):
+            if not isinstance(coordinate, list) or len(coordinate) < 2:
+                continue
+            lon, lat = coordinate[0], coordinate[1]
+            stamp = _item(stamps, i)
+            if not (_is_number(stamp) and _is_number(lat) and _is_number(lon)):
                 continue  # a point without a usable time/position cannot be placed on the trip
-            altitude = coordinates[i][2] if len(coordinates[i]) > 2 else 0.0
+            altitude = coordinate[2] if len(coordinate) > 2 else 0.0
             if not _is_number(altitude):
                 altitude = 0.0  # keep the fix: the position matters more than a missing altitude
             points.append({
                 'lat': lat,
                 'lon': lon,
-                'speed_kmh': float(speeds[i] or 0.0),
+                'speed_kmh': _number_or_zero(_item(speeds, i)),
                 'altitude': float(altitude),
-                'heading': float(courses[i] or 0.0),
-                'timestamp': _utc_from_ms(stamps[i]),
+                'heading': _number_or_zero(_item(courses, i)),
+                'timestamp': _utc_from_ms(stamp),
             })
     return points
 
@@ -238,7 +252,11 @@ def _best_shift(points, nmea_points):
     by_second = {}
     for point in points:
         by_second.setdefault(_epoch_second(point['timestamp']), point)
-    moving = [p for p in nmea_points if (p.get('speed_kmh') or 0) > CLOCK_MIN_SPEED_KMH]
+    # NMEA archives can reach far past the trip: sample only points a shift could match.
+    first = min(by_second) - CLOCK_MAX_SHIFT_S if by_second else 0
+    last = max(by_second) + CLOCK_MAX_SHIFT_S if by_second else -1
+    moving = [p for p in nmea_points if (p.get('speed_kmh') or 0) > CLOCK_MIN_SPEED_KMH
+              and first <= _epoch_second(p['timestamp']) <= last]
     if len(moving) > CLOCK_MAX_SAMPLES:
         step = len(moving) / CLOCK_MAX_SAMPLES
         moving = [moving[int(i * step)] for i in range(CLOCK_MAX_SAMPLES)]

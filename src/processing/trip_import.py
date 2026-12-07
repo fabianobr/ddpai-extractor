@@ -159,9 +159,10 @@ def trajectory_video_label(group, rear_dir, front_dir):
     """What the footage of the disk covers for a trip: 'com vídeo' (both cameras), 'só dianteira',
     'só traseira' or 'sem vídeo' (camera-clock window of the trip, like the builder)."""
     points = traj.trip_points(group)
-    first, last = points[0]['timestamp'], points[-1]['timestamp']
-    start_cam = first - timedelta(seconds=traj.camera_offset_s(first))
-    end_cam = last - timedelta(seconds=traj.camera_offset_s(last))
+    # One offset for the whole trip, as build_from_trajectory does (it may later refine it with
+    # the NMEA clock check, so this label is an estimate when the default offset is wrong).
+    offset = timedelta(seconds=traj.camera_offset_s(points[0]['timestamp']))
+    start_cam, end_cam = points[0]['timestamp'] - offset, points[-1]['timestamp'] - offset
     has_front = bool(traj.select_videos(str(front_dir), start_cam, end_cam))
     has_rear = bool(traj.select_videos(str(rear_dir), start_cam, end_cam))
     if has_front and has_rear:
@@ -228,23 +229,38 @@ def _trip_window(trip):
     return start, start + timedelta(minutes=minutes)
 
 
-def superseded_trips(old, new):
-    """Trips of `old` (other id) whose time window overlaps a trip of `new`.
+def _cameras(trip):
+    """How many cameras of a trip have merged video."""
+    return sum(1 for key in ('video_front', 'video_rear') if trip.get(key))
 
-    The same drive imported from another GPS source gets a different id, so the old copy would
-    be duplicated. Trips without a usable window are never superseded; touching windows do not overlap.
+
+def _overlaps(trip_a, trip_b):
+    a, b = _trip_window(trip_a), _trip_window(trip_b)
+    return a is not None and b is not None and a[0] < b[1] and b[0] < a[1]
+
+
+def resolve_overlaps(old, new):
+    """``(superseded_old, rejected_new)`` for trips of `old` and `new` with other ids and overlapping windows.
+
+    The same drive imported from another GPS source gets a different id, so one copy must go.
+    The new copy wins, unless an overlapping old copy has video for more cameras: then the old
+    one is kept and the new one is rejected (re-importing after the camera overwrote the footage
+    must not lose the video). Trips without a usable window never overlap; touching windows do
+    not overlap either.
     """
-    windows = [_trip_window(t) for t in new['trips']]
-    windows = [w for w in windows if w]
     new_ids = {t['id'] for t in new['trips']}
-    found = []
-    for old_trip in (old or {}).get('trips', []):
-        window = _trip_window(old_trip)
-        if old_trip['id'] in new_ids or window is None:
-            continue
-        if any(window[0] < end and start < window[1] for start, end in windows):
-            found.append(old_trip)
-    return found
+    candidates = [t for t in (old or {}).get('trips', []) if t['id'] not in new_ids]
+    rejected = [n for n in new['trips']
+                if any(_overlaps(o, n) and _cameras(o) > _cameras(n) for o in candidates)]
+    rejected_ids = {t['id'] for t in rejected}
+    kept = [n for n in new['trips'] if n['id'] not in rejected_ids]
+    superseded = [o for o in candidates if any(_overlaps(o, n) for n in kept)]
+    return superseded, rejected
+
+
+def superseded_trips(old, new):
+    """Trips of `old` replaced by trips of `new` (see resolve_overlaps)."""
+    return resolve_overlaps(old, new)[0]
 
 
 def _describe_superseded(trips):
@@ -291,11 +307,17 @@ def _split_report(text, trip_ids):
     return lines[:starts[0]], blocks
 
 
-def merge_reports(old_text, old_ids, new_text, new_ids, merged_ids):
-    """Merge two merge reports so sections follow the merged index order; None if impossible."""
+def merge_reports(old_text, old_ids, new_text, new_ids, merged_ids, old_video_ids=()):
+    """Merge two merge reports so sections follow the merged index order; None if impossible.
+
+    ``old_video_ids`` are the old trips that have merged video: an old report without any section
+    cannot describe them, so it is refused instead of silently dropping their sections.
+    """
     old = _split_report(old_text, old_ids)
     new = _split_report(new_text, new_ids)
     if old is None or new is None:
+        return None
+    if not old[1] and old_video_ids:
         return None
     blocks = dict(old[1])
     blocks.update(new[1])
@@ -381,7 +403,16 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
             notify('ERRO: a geração não produziu um índice válido: {}'.format(exc))
         if new is None:
             return 1
-        superseded = superseded_trips(old, new)
+        new_report_ids = [t['id'] for t in new['trips']]
+        superseded, rejected = resolve_overlaps(old, new)
+        if rejected:
+            rejected_ids = {t['id'] for t in rejected}
+            new = dict(new, trips=[t for t in new['trips'] if t['id'] not in rejected_ids])
+            notify('AVISO: {} viagem(ns) desta importação não entrou(aram) no índice: o mesmo período já está lá '
+                   'com vídeo de mais câmeras (provavelmente o mesmo trajeto, antes de a câmera sobrescrever as '
+                   'gravações): {}. Viagens mantidas: {}.'
+                   .format(len(rejected), _describe_superseded(rejected),
+                           ', '.join(sorted({o['id'] for o in old['trips'] for n in rejected if _overlaps(o, n)}))))
         if superseded:
             dropped = {t['id'] for t in superseded}
             merged = merge_index(dict(old, trips=[t for t in old['trips'] if t['id'] not in dropped]), new)
@@ -399,7 +430,8 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
                 merged_report = None
             else:
                 merged_report = merge_reports(report_path.read_text(encoding='utf-8'), [t['id'] for t in old['trips']],
-                                              new_report, [t['id'] for t in new['trips']], [t['id'] for t in merged['trips']])
+                                              new_report, new_report_ids, [t['id'] for t in merged['trips']],
+                                              old_video_ids=[t['id'] for t in old['trips'] if _cameras(t)])
             if merged_report is None:
                 notify('AVISO: relatório de junção anterior ausente ou sem como associar suas seções às viagens; '
                        'o novo relatório cobre só esta importação (o anterior está em working_data/backups). '

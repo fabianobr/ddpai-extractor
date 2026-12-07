@@ -146,6 +146,22 @@ class TestAssembleTrip(unittest.TestCase):
         self.assertEqual(merge_info, [bd.report_trip_marker(TRIP_ID), 'merged Front'])
         self.assertEqual(trip['video_sync']['status'], 'ok')
 
+    def test_calibrated_front_only_trip_reports_its_video_duration(self):
+        trip, _ = self.assemble(make_points(segment=False), front=[TRIP_ID + '_0060.mp4'],
+                                calibration=self.CALIBRATION)
+        self.assertEqual(trip['video_duration_s'], 60.0)
+        self.assertNotEqual(trip['video_duration_status'], 'no_video')
+
+    def test_calibrated_single_camera_log_does_not_say_cannot_merge(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(bd, 'merge_videos', side_effect=fake_merge), \
+                mock.patch.object(bd, 'extract_video_duration', return_value=60.0), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            bd.assemble_trip(TRIP_ID, make_points(segment=False), [],
+                             [os.path.join(folder, TRIP_ID + '_0060.mp4')], folder, [],
+                             calibration=self.CALIBRATION)
+        self.assertNotIn('Cannot merge', stdout.getvalue())
+
     def test_calibrated_trip_merges_only_rear(self):
         trip, merge_info = self.assemble(make_points(segment=False), rear=[TRIP_ID + '_0060_A.mp4'],
                                          calibration=self.CALIBRATION)

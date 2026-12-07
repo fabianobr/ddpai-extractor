@@ -59,6 +59,26 @@ class ReadTrajectoryTests(unittest.TestCase):
         self.assertEqual([p['timestamp'] for p in points],
                          [T0, T0 + timedelta(seconds=3)])
 
+    def test_bad_auxiliary_values_drop_nothing_but_the_bad_value(self):
+        # One odd hdop/course/speed value or a short sat array must not cost the whole segment.
+        folder = os.path.join(self.root, 'a')
+        os.makedirs(folder)
+        base = int(T0.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        write_segment(folder, 0, [base + i * 1000 for i in range(4)],
+                      [[0.0, 0.001 * i, 5.0] for i in range(4)],
+                      [10.0, None, 'x', 10.0], [90.0, '', 90.0, 90.0], [1.0, 'x', 1.0, 1.0], [9, 9, 9])
+        points = tj.read_trajectory(folder)
+        self.assertEqual(len(points), 4)
+        self.assertEqual([p['speed_kmh'] for p in points], [10.0, 0.0, 0.0, 10.0])
+        self.assertEqual([p['heading'] for p in points], [90.0, 0.0, 90.0, 90.0])
+
+    def test_point_with_short_coordinates_is_skipped(self):
+        folder = os.path.join(self.root, 'a')
+        os.makedirs(folder)
+        write_segment(folder, 0, [0, 1000, 2000], [[0.0, 0.0, 5.0], [0.0], [0.0, 0.002, 5.0]],
+                      [1.0] * 3, [0.0] * 3, [1.0] * 3, [9] * 3)
+        self.assertEqual(len(tj.read_trajectory(folder)), 2)
+
     def test_null_altitude_keeps_the_point_with_zero_altitude(self):
         folder = os.path.join(self.root, 'a')
         os.makedirs(folder)

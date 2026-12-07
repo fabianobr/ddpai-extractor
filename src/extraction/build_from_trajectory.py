@@ -22,8 +22,10 @@ CLOCK_UTC_MARGIN = timedelta(minutes=5)    # NMEA points kept around the trip (t
 def _nmea_points(tar_dir, start_cam, end_cam, unreadable, utc_range, cache):
     """GPS points of the ``.git`` archives whose camera-clock window overlaps ``[start_cam, end_cam]``.
 
-    Only points inside ``utc_range`` (UTC, the trip plus a margin) are returned. ``cache`` maps
-    an archive path to its parsed points so each archive is read, and its errors reported, once.
+    Only archives with at least one point inside ``utc_range`` (UTC, the trip plus a margin) are
+    used, and they are used whole: clipping one would make its first fixes look late and skew the
+    clock calibration. ``cache`` maps an archive path to its parsed points so each archive is
+    read, and its errors reported, once.
     """
     points = []
     if not tar_dir:
@@ -37,7 +39,8 @@ def _nmea_points(tar_dir, start_cam, end_cam, unreadable, utc_range, cache):
             errors = []
             cache[path] = bd.extract_gps_from_tar(path, errors=errors)
             unreadable.extend(errors)
-        points.extend(p for p in cache[path] if first_utc <= p['timestamp'] <= last_utc)
+        if any(first_utc <= p['timestamp'] <= last_utc for p in cache[path]):
+            points.extend(cache[path])
     return sorted(points, key=lambda point: point['timestamp'])
 
 

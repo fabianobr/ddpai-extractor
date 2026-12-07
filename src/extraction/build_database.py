@@ -1210,11 +1210,15 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
         print()
         return None
 
-    # Validate videos (optional - warn but continue)
-    video_has_errors, video_warnings = validate_videos(rear_videos, front_videos)
+    # Validate videos (optional - warn but continue). Its messages describe the NMEA merge rule
+    # (single camera not merged, min() pairs); calibrated trips merge each camera in full.
     print(f"  🎥 Video Check:")
-    for line in video_warnings:
-        print(f"     {line}")
+    if calibration is None:
+        video_has_errors, video_warnings = validate_videos(rear_videos, front_videos)
+        for line in video_warnings:
+            print(f"     {line}")
+    else:
+        print(f"     • Rear: {len(rear_videos)} videos, Front: {len(front_videos)} videos (each camera merged in full)")
 
     print(f"  ✅ GPS validation passed - proceeding with video merge")
 
@@ -1408,7 +1412,10 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
     if front_ok and os.path.exists(front_output):
         video_duration_front_s = extract_video_duration(front_output)
 
-    # Use rear video duration for validation (both should match)
+    # Use rear video duration for validation (both should match). A calibrated trip may have only
+    # the front camera merged: use its duration then (NMEA trips keep the rear-only rule).
+    if video_duration_rear_s is None and calibration is not None:
+        video_duration_rear_s = video_duration_front_s
     if video_duration_rear_s is not None:
         # Calculate GPS duration from timestamps
         if all_points and all_points[0].get('timestamp') and all_points[-1].get('timestamp'):

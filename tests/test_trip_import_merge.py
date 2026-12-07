@@ -114,6 +114,13 @@ class TestMergeReports(unittest.TestCase):
         self.assertEqual(merged.count('TRIP: '), 2)
         self.assertEqual([names[0][0] for _, names in refresh_view(merged)], ['A', 'A', 'B', 'B'])
 
+    def test_header_only_old_report_is_refused_when_old_trips_have_video(self):
+        self.assertIsNone(merge_reports(report(), ['A'], report('B'), ['B'], ['A', 'B'], old_video_ids=['A']))
+
+    def test_header_only_old_report_merges_when_old_trips_have_no_video(self):
+        merged = merge_reports(report(), ['A'], report('B'), ['B'], ['A', 'B'], old_video_ids=[])
+        self.assertEqual([names[0][0] for _, names in refresh_view(merged)], ['B', 'B'])
+
     def test_unmappable_legacy_report_returns_none(self):
         # 3 sections for 2 trips and no markers: cannot tell which belongs to whom.
         text = report('A', with_marker=False) + '\n' + '\n'.join(sections('B', False)[:6])
@@ -142,17 +149,20 @@ class TimedBuild(FakeBuild):
     """Like FakeBuild, but every trip carries a start_timestamp and duration (UTC, minutes)."""
 
     def __init__(self, timed, rc=0):
-        super().__init__([trip_id for trip_id, _, _ in timed], rc)
+        super().__init__([entry[0] for entry in timed], rc)
         self.timed = timed
 
     def __call__(self, cmd, cwd=None, env=None):
         self.calls.append(cmd)
         out = Path(cmd[4])
         (out / 'data').mkdir(parents=True, exist_ok=True)
-        trips = [trip(i, start_timestamp=start, duration_min=minutes) for i, start, minutes in self.timed]
+        # An optional 4th item holds extra trip fields (e.g. video_rear=None for a trip without video).
+        trips = [trip(entry[0], start_timestamp=entry[1], duration_min=entry[2], **(entry[3] if len(entry) > 3 else {}))
+                 for entry in self.timed]
+        with_video = [t['id'] for t in trips if t.get('video_rear')]
         (out / 'data/trips.json').write_text(json.dumps({'generated_at': 'new', 'trips': trips}))
-        (out / 'data/merge_report.txt').write_text(report(*self.trip_ids))
-        for i in self.trip_ids:
+        (out / 'data/merge_report.txt').write_text(report(*with_video))
+        for i in with_video:
             (out / 'merged_videos' / (i + '_rear.mp4')).write_bytes(b'v')
         return 0
 
@@ -215,6 +225,31 @@ class TestImportOverlap(unittest.TestCase):
         self.run_import([('A', '2026-11-21T12:00:00', 31.0)])
         self.assertEqual([(t['id'], t['duration_min']) for t in self.index()], [('A', 31.0)])
         self.assertFalse([m for m in self.messages if 'substitu' in m.lower()], self.messages)
+
+    def test_old_trip_with_video_is_kept_over_a_new_copy_without_video(self):
+        # Re-importing a day after the footage was overwritten must not drop the trip that has video.
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        self.messages.clear()
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0, {'video_rear': None})])
+        self.assertEqual([t['id'] for t in self.index()], ['OLD'])
+        text = '\n'.join(self.messages)
+        self.assertIn('AVISO', text)
+        self.assertIn('NEW', text)
+        self.assertIn('OLD', text)
+        view = refresh_view((self.root / 'data/merge_report.txt').read_text())
+        self.assertEqual([names[0][:3] for _, names in view], ['OLD', 'OLD'])
+
+    def test_old_trip_without_video_is_replaced_by_a_new_copy_with_video(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0, {'video_rear': None})])
+        self.run_import([('NEW', '2026-11-21T12:05:00', 28.0)])
+        self.assertEqual([t['id'] for t in self.index()], ['NEW'])
+
+    def test_header_only_old_report_with_video_trips_is_reported(self):
+        self.run_import([('OLD', '2026-11-21T12:00:00', 30.0)])
+        (self.root / 'data/merge_report.txt').write_text(report())
+        self.messages.clear()
+        self.run_import([('LATER', '2026-11-21T20:00:00', 10.0)])
+        self.assertIn('relatório de junção anterior', '\n'.join(self.messages))
 
     def test_timestamps_with_milliseconds_are_understood(self):
         self.run_import([('OLD', '2026-11-21T12:00:00.250000', 30.0)])

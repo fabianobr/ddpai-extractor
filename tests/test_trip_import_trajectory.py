@@ -195,6 +195,16 @@ class TestMainTrajectory(TempCase):
         rc, text, imp = self.run_main(disk)
         self.assertIn('| sem vídeo', text)
 
+    def test_listing_window_uses_one_offset_like_the_builder(self):
+        disk = self.make_disk()
+        group = trip_import.traj.group_trajectories(
+            trip_import.traj.load_trajectories(str(disk / 'DCIM/205trajectory')))[0]
+        with patch.object(trip_import.traj, 'camera_offset_s', return_value=10800.0) as offset:
+            label = trip_import.trajectory_video_label(group, disk / 'DCIM/200video/rear',
+                                                       disk / 'DCIM/200video/front')
+        self.assertEqual(label, 'com vídeo')
+        self.assertEqual(offset.call_count, 1)
+
     def test_listing_says_only_front_when_rear_has_no_footage(self):
         rc, text, imp = self.run_main(self.make_disk(rear=False))
         self.assertIn('| só dianteira', text)
