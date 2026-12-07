@@ -29,6 +29,9 @@ class TestShareMode(unittest.TestCase):
     def test_titles(self):
         r = run_group('titles'); self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_escape(self):
+        r = run_group('escape'); self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_initial(self):
         r = run_group('initial'); self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -71,6 +74,15 @@ class TestShareModeHtml(unittest.TestCase):
     def test_videos_go_through_asset_url(self):
         self.assertNotIn("'../' + trip[", INDEX_HTML)
         self.assertIn('ShareMode.assetUrl(', INDEX_HTML)
+
+    def test_picker_escapes_data_in_inner_html(self):
+        start = INDEX_HTML.index('function renderTripPicker()')
+        picker = INDEX_HTML[start:INDEX_HTML.index('function initialTripIndex', start)]
+        self.assertNotIn('${ShareMode.displayTitle(', picker)
+        self.assertNotIn('${TripModel.tripTitle(', picker)
+        self.assertIn('ShareMode.escapeHtml(ShareMode.displayTitle(', picker)
+        self.assertIn('ShareMode.escapeHtml(span)', picker)
+        self.assertIn('ShareMode.escapeHtml(quality.label)', picker)
 
     def test_fetch_uses_manual_redirect(self):
         self.assertIn("redirect: 'manual'", INDEX_HTML)

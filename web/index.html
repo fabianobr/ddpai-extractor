@@ -727,9 +727,9 @@ function renderTripPicker() {
         const span = first === null ? ''
             : summary ? `${TripModel.formatClock(first).slice(0, 5)} às ${TripModel.formatClock(first + trip.duration_min * 60000).slice(0, 5)}`
             : `${clockAt(trip, 0).slice(0, 5)} às ${clockAt(trip, trip.points.length - 1).slice(0, 5)}`;
-        const qmini = quality ? `<span class="qmini" data-tone="${quality.tone}"><svg class="i" aria-hidden="true"><use href="${QUALITY_ICONS[quality.tone]}"/></svg>${quality.label}</span>` : '';
+        const qmini = quality ? `<span class="qmini" data-tone="${quality.tone}"><svg class="i" aria-hidden="true"><use href="${QUALITY_ICONS[quality.tone]}"/></svg>${ShareMode.escapeHtml(quality.label)}</span>` : '';
         item.innerHTML = `<svg class="thumb" viewBox="0 0 72 48" aria-hidden="true"><path d="${thumb}"/></svg>` +
-            `<span><b>${ShareMode.displayTitle(trip, TripModel.tripTitle(trip))}</b><span class="meta">${span ? span + ' · ' : ''}${formatNumber(trip.distance_km, 1)} km · ${TripModel.formatDuration(trip.duration_min * 60)}</span>` +
+            `<span><b>${ShareMode.escapeHtml(ShareMode.displayTitle(trip, TripModel.tripTitle(trip)))}</b><span class="meta">${span ? ShareMode.escapeHtml(span) + ' · ' : ''}${formatNumber(trip.distance_km, 1)} km · ${TripModel.formatDuration(trip.duration_min * 60)}</span>` +
             qmini + `</span>`;
         item.addEventListener('click', () => {
             closePopovers();

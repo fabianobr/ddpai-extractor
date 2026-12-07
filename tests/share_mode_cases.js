@@ -54,6 +54,12 @@ const cases = {
         assert.deepStrictEqual(S.selectInitial([a, b], 'QQQQQQQQQQQQQQQQQQQQQQ'), {kind: 'missing'});
         assert.deepStrictEqual(S.selectInitial([], SID), {kind: 'missing'});
     },
+    escape() {
+        assert.strictEqual(S.escapeHtml('<img src=x onerror="a()">&\'b\''), '&lt;img src=x onerror=&quot;a()&quot;&gt;&amp;&#39;b&#39;');
+        assert.strictEqual(S.escapeHtml('Serra 1'), 'Serra 1');
+        assert.strictEqual(S.escapeHtml(null), '');
+        assert.strictEqual(S.escapeHtml(5), '5');
+    },
     titles() {
         assert.strictEqual(S.displayTitle({title: '  Serra  '}, 'x'), 'Serra');
         for (const t of [undefined, null, '', '   ', 5]) assert.strictEqual(S.displayTitle({title: t}, 'Fallback'), 'Fallback');

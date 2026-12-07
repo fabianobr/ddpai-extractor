@@ -50,6 +50,12 @@
         return typeof t === 'string' && t.trim() !== '' ? t.trim() : fallback;
     }
 
+    // Texto livre do dono (título, rótulo) nunca entra em innerHTML sem passar por aqui.
+    function escapeHtml(value) {
+        return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, ch =>
+            ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+    }
+
     // Primeira entrada a mostrar: a do link (id) ou a mais recente. Id pedido e ausente: 'missing'.
     function selectInitial(items, id, startMs) {
         const start = typeof startMs === 'function' ? startMs : (item => Date.parse(item.start_timestamp));
@@ -74,7 +80,8 @@
         loginUrl,
         hashFor,
         displayTitle,
-        selectInitial
+        selectInitial,
+        escapeHtml
     };
 
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
