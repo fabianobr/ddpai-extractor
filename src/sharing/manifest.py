@@ -58,6 +58,8 @@ def load_manifest(path: Path) -> dict:
         for camera in entry['cameras']:
             if camera not in CAMERAS:
                 raise ManifestError(f'Erro ao ler manifesto em {path}: câmera inválida')
+        if not entry['cameras']:
+            raise ManifestError(f'Erro ao ler manifesto em {path}: entrada sem câmera')
         if entry['trip_id'] in trip_ids:
             raise ManifestError(f'Erro ao ler manifesto em {path}: trip_id duplicado')
         if entry['share_id'] in share_ids:
@@ -93,6 +95,8 @@ def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], t
         raise ManifestError('Viagem já adicionada')
     if visibility not in VISIBILITIES:
         raise ManifestError('Visibilidade inválida')
+    if not cameras:
+        raise ManifestError('Escolha pelo menos uma câmera')
     for camera in cameras:
         if camera not in CAMERAS:
             raise ManifestError('Câmera inválida')
@@ -118,6 +122,8 @@ def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, c
     if visibility is not None and visibility not in VISIBILITIES:
         raise ManifestError('Visibilidade inválida')
     if cameras is not None:
+        if not cameras:
+            raise ManifestError('Escolha pelo menos uma câmera')
         for camera in cameras:
             if camera not in CAMERAS:
                 raise ManifestError('Câmera inválida')

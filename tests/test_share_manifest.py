@@ -47,16 +47,33 @@ class TestShareManifest(unittest.TestCase):
         with self.assertRaises(ManifestError):
             add_entry(m2, TRIP, 'open', ['side'])
 
-    def test_empty_cameras_list_is_valid(self):
+    def test_add_entry_rejects_empty_cameras(self):
         m = empty_manifest()
-        e = add_entry(m, TRIP, 'open', [])
-        self.assertEqual(e['cameras'], [])
+        with self.assertRaises(ManifestError):
+            add_entry(m, TRIP, 'open', [])
+        self.assertEqual(m['entries'], [])
+
+    def test_update_entry_rejects_empty_cameras_and_keeps_them(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'private', ['front'])
+        with self.assertRaises(ManifestError):
+            update_entry(m, TRIP, cameras=[])
+        self.assertEqual(e['cameras'], ['front'])
+
+    def test_load_rejects_entry_without_camera(self):
+        entry = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': [], 'title': None}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'manifest.json'
+            path.write_text(json.dumps({'version': 1, 'entries': [entry], 'published': {}}), encoding='utf-8')
+            with self.assertRaises(ManifestError) as ctx:
+                load_manifest(path)
+            self.assertIn(f'Erro ao ler manifesto em {path}: entrada sem câmera', str(ctx.exception))
 
     def test_visibility_change_issues_new_share_id(self):
         m = empty_manifest()
         e = add_entry(m, TRIP, 'private', ['front'])
         old = e['share_id']
-        update_entry(m, TRIP, cameras=[])
+        update_entry(m, TRIP, cameras=['front'])
         self.assertEqual(e['share_id'], old)  # other changes keep the id
         update_entry(m, TRIP, visibility='open')
         self.assertNotEqual(e['share_id'], old)
@@ -82,7 +99,7 @@ class TestShareManifest(unittest.TestCase):
 
     def test_invalid_manifest_is_rejected_not_overwritten(self):
         bad_contents = [
-            '{"version": 1, "entries": [{"trip_id": "1", "share_id": "x", "visibility": "public", "cameras": []}], "published": {}}',
+            '{"version": 1, "entries": [{"trip_id": "1", "share_id": "x", "visibility": "public", "cameras": ["front"]}], "published": {}}',
             'not json',
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +145,7 @@ class TestShareManifest(unittest.TestCase):
         self.assertEqual(find_entry(manifest, 'x'), None)
 
     def test_published_missing_defaults_but_entries_kept(self):
-        entry = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': [], 'title': None}
+        entry = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': ['front'], 'title': None}
         manifest, _ = self.write_and_load({'version': 1, 'entries': [entry]})
         self.assertEqual(manifest['entries'], [entry])
         self.assertEqual(manifest['published'], {})
@@ -150,7 +167,7 @@ class TestShareManifest(unittest.TestCase):
 
     def test_trip_id_must_be_a_string(self):
         for bad in (1, None, ['1'], {'a': 1}):
-            entry = {'trip_id': bad, 'share_id': SID_A, 'visibility': 'open', 'cameras': [], 'title': None}
+            entry = {'trip_id': bad, 'share_id': SID_A, 'visibility': 'open', 'cameras': ['front'], 'title': None}
             with self.assertRaises(ManifestError, msg=repr(bad)) as ctx:
                 self.write_and_load({'version': 1, 'entries': [entry]})
             self.assertIn('manifest.json', str(ctx.exception))
@@ -159,7 +176,7 @@ class TestShareManifest(unittest.TestCase):
         bad_ids = ['../x', 'abc', SID_A + 'A', SID_A[:-1], 'AAAA/AAAAAAAAAAAAAAAAA', 'AAAAAAAA.AAAAAAAAAAAAA',
                    'AAAAAAAAAAAAAAAAAAAAA\n', '../' + 'A' * 19, 7, None]
         for bad in bad_ids:
-            entry = {'trip_id': '1', 'share_id': bad, 'visibility': 'open', 'cameras': [], 'title': None}
+            entry = {'trip_id': '1', 'share_id': bad, 'visibility': 'open', 'cameras': ['front'], 'title': None}
             with self.assertRaises(ManifestError, msg=repr(bad)) as ctx:
                 self.write_and_load({'version': 1, 'entries': [entry]})
             self.assertIn('manifest.json', str(ctx.exception))
