@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Share export (phase 1)**: `python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar` chooses
-  which trips to share (open or private, per camera), transcodes the videos to H.264 720p without audio
+  which trips to share (open: anyone with the link, no login, never listed publicly; private: only invited friends, after logging in; per camera), transcodes the videos to H.264 720p without audio
   (cached), and builds a sanitized `staging/` tree with a publish plan; nothing is uploaded
 
 ## [0.6.0] - 2026-11-22

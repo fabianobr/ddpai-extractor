@@ -4,7 +4,8 @@
 
 `src/extraction/` contains NMEA/GPS parsing, trip grouping, and database builders;
 `src/video/` and `src/processing/` hold video merge and trip-processing helpers;
-`src/sharing/` prepares trips for sharing (`python3 -m src.sharing.share`).
+`src/sharing/` prepares trips for sharing (`python3 -m src.sharing.share`; open = anyone with the link,
+no login; private = only invited friends, after logging in).
 The browser dashboard is the static `web/index.html`. Put Python tests in `tests/`
 using the `test_*.py` convention. Shell utilities live in `tools/`; `build.sh` and
 `run.sh` are the primary entry points. Keep personal camera inputs and generated
