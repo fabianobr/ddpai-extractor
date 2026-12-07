@@ -17,6 +17,7 @@ python3 -m src.processing.trip_import      # import trips of one day from a moun
 ./watch.sh [--parallel]                    # macOS-only SD card watcher (see Input paths)
 
 python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar   # choose trips to share and build the publish tree (uploads nothing)
+python3 -m src.sharing.share visualizar [--porta N] [--sem-login]        # local preview of the share mode at http://127.0.0.1:8766/ (after preparar)
 ```
 
 `./run.sh` refuses to start without `data/trips.json`. The server binds to `127.0.0.1` only. Deep link to a trip: `/web/#viagem-<id>`.
@@ -114,17 +115,19 @@ Trip id = camera-clock time (local to the camera, not UTC) of the first archive 
 - `src/extraction/build_from_trajectory.py` (`TRAJ_DIR TAR_DIR REAR FRONT OUT [--ids ID,ID]`): same outputs as `build.sh`, but trips come from the trajectory points; NMEA (if still on the card) only checks the clock. Trips without footage are kept (`video_status: no_videos`).
 - `src/extraction/video_timeline.py`: `build_video_sync`, estimates the GPS (UTC) vs camera-clock offset (median per-segment offset) and maps each GPS point to a second in each merged video, with a `confidence` (`high`/`medium`/`low`).
 - `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar` or `DCIM/205trajectory`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`, `--fonte {auto,trajeto,gps}` (`auto` uses `trajeto` when `DCIM/205trajectory` exists, else `gps`; `find_disks` also accepts cards that only have `205trajectory`). Runs `build.sh` (`gps`) or `python3 -m src.extraction.build_from_trajectory` (`trajeto`; NMEA dir `DCIM/203gps/tar` if present, else `-`; every trajectory folder of the card plus `--ids` of the selected entries; the listing marks entries `já no índice`) on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced; an old trip with another id whose `[start_timestamp, +duration_min]` overlaps new ones is also replaced, with a warning listing its id and video files, which are never deleted, but only if every overlapping new entry has video for at least as many cameras; otherwise the old one stays and the overlapping new entries with fewer cameras are rejected (warning lists their files left on disk); a same-id re-import without any video keeps the old entry; drives are only compared with drives and `stop`/`video` entries with each other; an entry whose id is already in the index with another `kind` is not built (its merged files would be overwritten); others kept; trips without `start_timestamp` are never removed), backing up the old index to `working_data/backups/`.
-- `src/sharing/` (share export, phase 1: prepares a sanitized tree to publish, never uploads; state lives in gitignored `working_data/share/`: `manifest.json`, `staging/`, `cache/`):
+- `src/sharing/` (share export, phases 1-2: prepares a sanitized tree to publish and previews it locally, never uploads; state lives in gitignored `working_data/share/`: `manifest.json`, `staging/`, `cache/`):
   - `manifest.py`: `manifest.json` of shared entries (`trip_id`, random `share_id`, `visibility` `open`/`private`, `cameras` (at least one), `title`) plus the `published` digests; changing visibility issues a new `share_id` (the old link stops working). `load_manifest` validates the file (`share_id` must match `[A-Za-z0-9_-]{22}` since it becomes object keys and paths).
   - `export.py`: sanitized trip document (whitelisted fields only, so no `video_notes`; the trip `id` is replaced by the `share_id`, video paths by object keys) and the private index (`p/index.json`); object keys `a/` (open) and `p/` (private).
   - `transcode.py`: cached H.264 720p, no audio, limited (TV) range transcode of the merged videos (`ensure_transcoded`, cache key from file identity, encoder settings and `TRANSCODE_VERSION`).
   - `stage.py`: `resolve_entries`, `build_staging` (replaces `staging/` wholesale, hard-links or copies the cached videos), `plan_publish` (upload/delete/unchanged by digest) and `format_plan`.
-  - `share.py`: CLI, Portuguese UI. `listar`, `adicionar ID (--aberta|--privada)` (visibility is required; `--aberta` = anyone with the link, no login, never listed publicly; `--privada` = only invited friends, after logging in), `alterar`, `remover`, `preparar` (never changes the manifest). `--indice` and `--pasta` work before or after the subcommand. Exit 2 on any user-facing error.
+  - `shell.py`: `build_shell` copies `SHELL_FILES` (`index.html`, `trip-model.js`, `video-sync.js`, `share-mode.js`, favicons) from `web/` into `working_data/share/shell/` and writes `share-config.js` as `window.SHARE_CONFIG = {"mode": "share"};` (the local stub `web/share-config.js` is never copied).
+  - `preview.py`: loopback-only server that imitates the future Worker routes: the shell at `/`, `staging/` objects at `/a/...` and `/p/...` (only keys matching the object-key allowlist; everything else is 404, no directory listing), `/p/entrar?volta=<v>`; with `--sem-login` every `/p/` route answers 403 (visitor without login).
+  - `share.py`: CLI, Portuguese UI. `listar`, `adicionar ID (--aberta|--privada)` (visibility is required; `--aberta` = anyone with the link, no login, never listed publicly; `--privada` = only invited friends, after logging in), `alterar`, `remover`, `preparar` (never changes the manifest), `visualizar [--porta N] [--sem-login]` (rebuilds the shell and serves it with `staging/`; needs `preparar` first; default port 8766). `--indice` and `--pasta` work before or after the subcommand. Exit 2 on any user-facing error.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first). It refuses indexes that contain any trajectory trip (the NMEA archives and merge-report sections it needs are missing for them).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
 - `src/processing/merge_trips.py`, `src/video/merge_videos.py`, `src/extraction/ddpai_route_improved.py`: legacy/standalone, rarely used; `merge_trips.py` and `tools/debug_videos.sh` still contain hardcoded macOS paths.
-- `web/index.html` (UI, CSS and app logic), `web/trip-model.js` (pure trip/point model, also loaded by Node tests), `web/video-sync.js` (point <-> video-time mapping, linked-player helpers, confidence warning).
+- `web/index.html` (UI, CSS and app logic), `web/trip-model.js` (pure trip/point model, also loaded by Node tests), `web/video-sync.js` (point <-> video-time mapping, linked-player helpers, confidence warning), `web/share-mode.js` (pure share-mode helpers, global `ShareMode`: hash parsing, boot plan, fetch outcome, asset URL allowlist, owner title, first entry), `web/share-config.js` (`window.SHARE_CONFIG = null;` in local mode; the published shell replaces it with `{mode: "share"}`).
 
 ### Input paths
 
@@ -156,6 +159,13 @@ Trip detail screen ("Estúdio de viagem", redesign option C "Diário de viagens"
 - Map tiles: OpenStreetMap, filtered by the per-theme CSS token `--tile-filter` (light/dark follows `prefers-color-scheme`).
 - Keyboard shortcuts (ignored in text fields): Space/K play-pause, J/L or arrows +-10 s (Shift: 60 s), I/O mark start/end of selection, M expand map, C swap main camera, Esc close popovers.
 - Needs HTTP (not `file://`) to fetch the JSON; Leaflet loads from cdnjs and tiles from OSM, so the map needs internet.
+- **Share mode** (`window.SHARE_CONFIG.mode === 'share'`, `const SHARED` in `web/index.html`; local mode is unchanged: `../data/trips.json`, `#viagem-<id>`, `'../' + path` videos, file names and notes in the tech details):
+  - Boot (`ShareMode.bootPlan`): `#a-<sid>` fetches `/a/<sid>.json` (one trip); `#p-<sid>` or no hash fetches `/p/index.json` (summary items, no points) and starts on that id or the newest; an invalid hash (`#a-abc`) shows the "link indisponível" landing. Fetches use `redirect: 'manual'` and `credentials: 'same-origin'`; `ShareMode.fetchOutcome` maps `opaqueredirect`/401/403 to **login**, 404/410 to **missing**, other failures to **error** (fatal state, text "Tente recarregar a página.").
+  - Landings: login (`Viagens compartilhadas`, link `Entrar` = `ShareMode.loginUrl(id)` = `/p/entrar?volta=p-<sid>`), missing (`Este link não está mais disponível`), empty (`Nenhuma viagem compartilhada ainda`, no import command).
+  - Index items load their entry document (`item.data`) on first selection, cached by id; a per-call token makes the last choice win. The picker shows summary items without thumbnail or quality badge.
+  - Hash: `replaceState` with `ShareMode.hashFor(item)` at boot (`#a-` open, `#p-` private); a user selection assigns it; `hashchange` selects a loaded id and ignores anything else.
+  - Videos go through `ShareMode.assetUrl(key, true)`: only keys matching the object-key allowlist are ever requested (as `'/' + key`); anything else counts as "no file". The title is `ShareMode.displayTitle(trip, TripModel.tripTitle(trip))` (the owner's `title` wins). The tech details omit file names and notes.
+  - **Login handoff contract** (Phase 3 Worker and `visualizar` must match): `GET /p/entrar?volta=<v>` answers 302 to `/#<v>` when `<v>` matches `^[ap]-[A-Za-z0-9_-]{22}$`, otherwise 302 to `/`. An unauthenticated `/p/...` request answers 403 (the Worker) or a redirect to the Access login (Cloudflare); the page treats both as "needs login" and never as an error.
 - Customizing: edit the CSS tokens at the top of `web/index.html` and its JS in place; keep pure logic in `web/trip-model.js` / `web/video-sync.js` so Node tests can cover it.
 
 ## Testing
@@ -185,11 +195,11 @@ build.sh  run.sh  watch.sh        # entry points
 AGENTS.md  LOCAL_SETUP.md  README.md  LICENSE
 src/extraction/    build_database.py, build_database_parallel.py, build_from_trajectory.py, trajectory.py, video_timeline.py, ddpai_route_improved.py (reference)
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
-src/sharing/       manifest.py, export.py, transcode.py, stage.py, share.py (share export CLI)
+src/sharing/       manifest.py, export.py, transcode.py, stage.py, shell.py, preview.py, share.py (share export CLI)
 src/video/         merge_videos.py (legacy wrapper)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh
 tests/             unittest suite (test_*.py), trip_model_cases.js, manual frontend checklist
-web/               index.html, trip-model.js, video-sync.js, favicon.*
+web/               index.html, trip-model.js, video-sync.js, share-mode.js, share-config.js, favicon.*
 docs/              CONTRIBUTING.md, CHANGELOG.md, VIDEO_DEBUG_GUIDE.md,
                    superpowers/{specs,plans}/ (design specs and plans), ux/redesign-2026-11/ (redesign prototypes, PROPOSTA.md)
 data/ merged_videos/ working_data/ extracted_photos/   # generated or local, gitignored
