@@ -62,6 +62,9 @@ flowchart TD
     `ORPHAN_ATTACH_S` (1800 s) of a trajectory point. Points: 1 per second over the block, all at
     the position of the trajectory point nearest in time, speed 0 (`position_source:
     "estimated"`). Videos far from any trajectory are left out (other days/old files).
+  - Stops get the same kind of still points for every second of their videos that has no real
+    point (recording starts before the GPS fix), so the whole footage is reachable on the
+    timeline (`position_source: "partly_estimated"`, `estimated_points`).
 - Stops and video entries are not GPS-validated (motion/altitude are not required) and get
   `video_sync` with the default offset (`clock_check: "none"`).
 - JSON: new field `kind` (`trip`/`stop`/`video`; missing = `trip`) and, for `video`,
