@@ -105,6 +105,14 @@ class TestPlanEntries(StopsCase):
         self.assertEqual(len(estimated), 41)  # 0..29 s before the fix and 50..60 s after it
         self.assertEqual({(p['lat'], p['lon'], p['altitude'], p['speed_kmh']) for p in estimated}, {(0.0, 0.0, 7.0, 0.0)})
 
+    def test_video_entry_offset_is_taken_at_its_utc_time(self):
+        # camera_offset_s expects UTC: evaluated at the camera time it would pick the other side
+        # of a time-zone change (here: 7200 s before 12:00 UTC, 10800 s after).
+        offset = lambda t: 7200.0 if t < datetime(2026, 1, 1, 12, 0) else 10800.0
+        with mock.patch.object(tj, 'camera_offset_s', side_effect=offset):
+            orphan = {e.id: e for e in self.entries()}[ORPHAN_ID]
+        self.assertEqual(orphan.points[0]['timestamp'], UTC + timedelta(minutes=10, seconds=20))
+
     def test_far_videos_and_stops_without_footage_are_left_out(self):
         ids = [e.id for e in self.entries()]
         self.assertNotIn('20260103100000', ids)
@@ -156,6 +164,15 @@ class TestBuildStops(StopsCase):
         self.assertEqual(stop['position_source'], 'partly_estimated')
         self.assertGreater(stop['estimated_points'], 0)
         self.assertEqual(sorted(merged).count('20260101100000_0600.mp4'), 1)  # never merged twice
+
+    def test_measured_clock_does_not_give_a_trip_videos_of_other_entries(self):
+        def measured(points, nmea_points, default_offset_s):
+            return {'offset_s': default_offset_s - 30, 'offset_spread_s': 0.0, 'offset_typical_spread_s': 0.0,
+                    'offset_outlier_segments': 0, 'offset_samples': 1, 'confidence': 'high',
+                    'clock_check': 'nmea', 'clock_check_delta_s': -30.0}
+        with mock.patch.object(bt, 'check_clock', side_effect=measured):
+            trips, merged = self.build()
+        self.assertEqual(merged.count('20260101101020_0040.mp4'), 1)  # trip window now reaches it
 
     def test_ids_limit_what_is_assembled(self):
         trips, merged = self.build(ids=[STOP_ID])
@@ -209,6 +226,40 @@ class TestImportStops(StopsCase):
                                       notify=lambda m: None, source='trajeto', ids=[STOP_ID, ORPHAN_ID])
         self.assertEqual(rc, 0)
         self.assertEqual(calls[0][8:], ['--ids', STOP_ID + ',' + ORPHAN_ID])
+
+    def test_entry_whose_id_belongs_to_another_kind_in_the_index_is_not_built(self):
+        # Building it would overwrite that entry's merged videos (same file names).
+        disk = Path(self._tmp.name) / 'disk'
+        (disk / 'DCIM/200video').mkdir(parents=True)
+        os.rename(str(self.card.traj), str(disk / 'DCIM/205trajectory'))
+        os.rename(str(self.card.rear), str(disk / 'DCIM/200video/rear'))
+        os.rename(str(self.card.front), str(disk / 'DCIM/200video/front'))
+        repo = Path(self._tmp.name) / 'repo'
+        (repo / 'data').mkdir(parents=True)
+        (repo / 'data/trips.json').write_text(json.dumps({'trips': [{'id': ORPHAN_ID, 'video_rear': 'x'}]}))
+        argv = ['trip_import', '--disco', str(disk), '--data', '2026-01-01', '--todas']
+        out = io.StringIO()
+        with mock.patch('sys.argv', argv), mock.patch.object(trip_import, 'ROOT', repo), \
+                mock.patch.object(trip_import, 'import_trips', return_value=0) as imp, \
+                mock.patch.object(trip_import.traj, 'camera_offset_s', side_effect=lambda t: 10800.0), \
+                mock.patch('sys.stdout', out):
+            self.assertEqual(trip_import.main(), 0)
+        self.assertEqual(imp.call_args[1]['ids'], [TRIP_ID, STOP_ID])
+        self.assertIn(ORPHAN_ID, out.getvalue())
+        self.assertIn('AVISO', out.getvalue())
+
+    def test_progress_message_counts_selected_entries(self):
+        root = Path(self._tmp.name) / 'repo2'
+        (root / 'data').mkdir(parents=True)
+        messages = []
+
+        def runner(cmd, cwd=None, env=None):
+            (Path(cmd[7]) / 'data/trips.json').write_text(json.dumps({'generated_at': 'x', 'trips': [{'id': STOP_ID}]}))
+            return 0
+
+        trip_import.import_trips([str(self.card.traj / n) for n in ('move', 'stop', 'quiet')], '/rear', '/front',
+                                 root=root, runner=runner, notify=messages.append, source='trajeto', ids=[STOP_ID])
+        self.assertIn('1 entrada(s)', '\n'.join(messages))
 
     def test_stops_never_replace_or_get_replaced_as_duplicates(self):
         old = {'trips': [{'id': 'OLD', 'start_timestamp': '2026-01-01T13:00:00', 'duration_min': 30.0,

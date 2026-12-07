@@ -90,6 +90,9 @@ def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids=None):
     trajectory_errors = []
     entries = plan_entries(load_trajectories(traj_dir, errors=trajectory_errors), rear_dir, front_dir)
     _warn_unreadable("segmentos de trajetória ilegíveis", trajectory_errors)
+    # Videos planned for stop/video entries never go to a trip, even when the measured clock
+    # widens the trip window over them.
+    others = {path for entry in entries if entry.kind != 'trip' for path in entry.rear + entry.front}
     if ids is not None:
         wanted = set(ids)
         entries = [entry for entry in entries if entry.id in wanted]
@@ -118,8 +121,8 @@ def _build(traj_dir, tar_dir, rear_dir, front_dir, out_dir, ids=None):
                 calibration = check_clock(points, nmea, offset)
             if calibration['clock_check'] == 'nmea':
                 start_cam, end_cam = _camera_window(points, calibration['offset_s'])
-            rear = select_videos(rear_dir, start_cam, end_cam)
-            front = select_videos(front_dir, start_cam, end_cam)
+            rear = [path for path in select_videos(rear_dir, start_cam, end_cam) if path not in others]
+            front = [path for path in select_videos(front_dir, start_cam, end_cam) if path not in others]
         else:
             # Stops and footage without GPS: nothing moves to measure the clock against.
             calibration = check_clock(points, [], offset)

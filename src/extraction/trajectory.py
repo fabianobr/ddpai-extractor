@@ -352,7 +352,8 @@ def plan_entries(trajectories, rear_dir, front_dir):
     orphans = [(start, end, (camera, path)) for camera, folder in (('rear', rear_dir), ('front', front_dir))
                for start, end, path in _video_windows(folder) if path not in used]
     for start, end, videos in _blocks(orphans):
-        offset = timedelta(seconds=camera_offset_s(start))
+        # camera_offset_s takes UTC: estimate it from the camera time first, then ask again.
+        offset = timedelta(seconds=camera_offset_s(start + timedelta(seconds=camera_offset_s(start))))
         first, last = start + offset, end + offset
         nearest = _nearest_point(stamps, known, first, last)
         if nearest is None or nearest[1] > ORPHAN_ATTACH_S:

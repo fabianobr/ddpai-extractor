@@ -440,7 +440,10 @@ def import_trips(paths, rear, front, root=ROOT, runner=subprocess.call, replace_
         os.symlink(str(root / 'merged_videos'), os.path.join(out_dir, 'merged_videos'))
         for path in paths:
             os.symlink(os.path.abspath(path), os.path.join(tar_dir, os.path.basename(path)))
-        notify('Gerando GPS e vídeos para {} {}...'.format(len(paths), 'trajeto(s)' if source == 'trajeto' else 'arquivo(s)'))
+        if source == 'trajeto' and ids:
+            notify('Gerando GPS e vídeos para {} entrada(s)...'.format(len(ids)))
+        else:
+            notify('Gerando GPS e vídeos para {} {}...'.format(len(paths), 'trajeto(s)' if source == 'trajeto' else 'arquivo(s)'))
         env = os.environ.copy()
         env['PYTHONUNBUFFERED'] = '1'
         if source == 'trajeto':
@@ -574,9 +577,19 @@ def main():
                 print('Dica: este disco também tem os arquivos GPS NMEA; tente --fonte gps para usá-los.')
             return 1
         try:
-            imported = {t['id'] for t in (load_index(ROOT / 'data/trips.json') or {}).get('trips', [])}
+            imported = {t['id']: t.get('kind', 'trip') for t in (load_index(ROOT / 'data/trips.json') or {}).get('trips', [])}
         except IndexUnreadable:
-            imported = set()
+            imported = {}
+        # Same id, other kind (e.g. a footage entry named like an NMEA trip): building it would
+        # overwrite that entry's merged videos, which share the file names.
+        clashing = [entry for entry in trips if entry.id in imported and imported[entry.id] != entry.kind]
+        for entry in clashing:
+            print('AVISO: {} ({}) não será importada: o índice já tem uma entrada "{}" com o mesmo id, '
+                  'e os vídeos dela seriam sobrescritos.'.format(entry.id, ENTRY_KIND_LABELS[entry.kind],
+                                                                  ENTRY_KIND_LABELS.get(imported[entry.id], imported[entry.id])))
+        trips = [entry for entry in trips if entry not in clashing]
+        if not trips:
+            return 1
         print('\nViagens detectadas (horário local):')
         for index, entry in enumerate(trips, 1):
             start, end = entry_bounds(entry)
