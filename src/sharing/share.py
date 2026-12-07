@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.sharing import preview
 from src.sharing.manifest import (
     CAMERAS,
     ManifestError,
@@ -17,6 +18,7 @@ from src.sharing.manifest import (
     save_manifest,
     update_entry,
 )
+from src.sharing.shell import build_shell
 from src.sharing.stage import StagingError, build_staging, format_plan, plan_publish, resolve_entries
 from src.sharing.transcode import TranscodeError, ensure_transcoded
 
@@ -25,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CAMERA_NAMES = {'dianteira': 'front', 'traseira': 'rear'}
 CAMERA_LABELS = {'front': 'dianteira', 'rear': 'traseira'}
 VISIBILITY_LABELS = {'open': 'aberta', 'private': 'privada'}
+DEFAULT_PREVIEW_PORT = 8766
 KIND_LABELS = {'trip': 'viagem', 'stop': 'parada', 'video': 'vídeo sem GPS'}
 
 
@@ -117,6 +120,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     command('preparar', 'transcodifica os vídeos, monta a pasta staging/ e mostra o plano de publicação '
                         '(não altera o manifesto)')
+
+    p = command('visualizar', 'abre um servidor local com a pasta staging/ para experimentar o modo '
+                              'compartilhado antes de publicar')
+    p.add_argument('--porta', type=int, default=DEFAULT_PREVIEW_PORT, metavar='N',
+                   help='porta do servidor local (padrão: {})'.format(DEFAULT_PREVIEW_PORT))
+    p.add_argument('--sem-login', action='store_true',
+                   help='simula um visitante sem login: o que é privado (/p/) responde 403')
     return parser
 
 
@@ -204,6 +214,23 @@ def cmd_preparar(args, paths, out, transcoder) -> int:
     return 0
 
 
+def cmd_visualizar(args, paths, out) -> int:
+    if not paths['staging'].is_dir():
+        raise CliError('Rode "preparar" antes de visualizar.')
+    if not 1 <= args.porta <= 65535:
+        raise CliError('Porta inválida: {}.'.format(args.porta))
+    build_shell(ROOT / 'web', paths['shell'])
+    print('Visualização em http://127.0.0.1:{}/ (Ctrl+C para parar)'.format(args.porta), file=out)
+    if args.sem_login:
+        print('Simulando visitante sem login: /p/ responde 403.', file=out)
+    out.flush()
+    try:
+        preview.serve(paths['shell'], paths['staging'], args.porta, logged_in=not args.sem_login)
+    except OSError as exc:
+        raise CliError('Não foi possível iniciar o servidor na porta {}: {}'.format(args.porta, exc))
+    return 0
+
+
 def describe_os_error(exc: OSError) -> str:
     name = getattr(exc, 'filename', None)
     if isinstance(exc, FileNotFoundError) and name in ('ffmpeg', 'ffprobe'):
@@ -221,7 +248,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         return code if isinstance(code, int) else (0 if code is None else 2)
     if args.comando is None:
         parser.print_usage(err)
-        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar)', file=err)
+        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar)', file=err)
         return 2
 
     pasta = Path(args.pasta) if args.pasta else ROOT / 'working_data' / 'share'
@@ -230,6 +257,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         'manifest': pasta / 'manifest.json',
         'staging': pasta / 'staging',
         'cache': pasta / 'cache',
+        'shell': pasta / 'shell',
     }
     try:
         if args.comando == 'listar':
@@ -240,6 +268,8 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
             return cmd_alterar(args, paths, out)
         if args.comando == 'remover':
             return cmd_remover(args, paths, out)
+        if args.comando == 'visualizar':
+            return cmd_visualizar(args, paths, out)
         return cmd_preparar(args, paths, out, transcoder)
     except (CliError, ManifestError, StagingError, TranscodeError) as exc:
         print('Erro: {}'.format(exc), file=err)

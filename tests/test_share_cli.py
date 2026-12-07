@@ -297,6 +297,17 @@ class ShareCliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('falhou', err)
 
+    def test_visualizar_requires_staging(self):
+        code, out, err = self.invoke('visualizar')
+        self.assertEqual(code, 2)
+        self.assertIn('Rode "preparar" antes de visualizar.', err)
+        self.assertFalse((self.pasta / 'shell').exists())
+
+    def test_no_command_message_lists_visualizar(self):
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(share.main([], out=out, err=err), 2)
+        self.assertIn('visualizar', err.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()
