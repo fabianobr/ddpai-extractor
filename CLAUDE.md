@@ -15,6 +15,8 @@ python3 -m unittest discover -s tests -v   # test suite
 
 python3 -m src.processing.trip_import      # import trips of one day from a mounted DDPAI disk (prefers 205trajectory)
 ./watch.sh [--parallel]                    # macOS-only SD card watcher (see Input paths)
+
+python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar   # choose trips to share and build the publish tree (uploads nothing)
 ```
 
 `./run.sh` refuses to start without `data/trips.json`. The server binds to `127.0.0.1` only. Deep link to a trip: `/web/#viagem-<id>`.
@@ -112,6 +114,12 @@ Trip id = camera-clock time (local to the camera, not UTC) of the first archive 
 - `src/extraction/build_from_trajectory.py` (`TRAJ_DIR TAR_DIR REAR FRONT OUT [--ids ID,ID]`): same outputs as `build.sh`, but trips come from the trajectory points; NMEA (if still on the card) only checks the clock. Trips without footage are kept (`video_status: no_videos`).
 - `src/extraction/video_timeline.py`: `build_video_sync`, estimates the GPS (UTC) vs camera-clock offset (median per-segment offset) and maps each GPS point to a second in each merged video, with a `confidence` (`high`/`medium`/`low`).
 - `src/processing/trip_import.py`: interactive import from a mounted disk (auto-detects `/run/media/*/*`, `/media/*/*`, `/Volumes/*` having `DCIM/203gps/tar` or `DCIM/205trajectory`); options `--disco PATH`, `--data AAAA-MM-DD` (default: yesterday, local time), `--todas`, `--substituir-indice-ilegivel`, `--fonte {auto,trajeto,gps}` (`auto` uses `trajeto` when `DCIM/205trajectory` exists, else `gps`; `find_disks` also accepts cards that only have `205trajectory`). Runs `build.sh` (`gps`) or `python3 -m src.extraction.build_from_trajectory` (`trajeto`; NMEA dir `DCIM/203gps/tar` if present, else `-`; every trajectory folder of the card plus `--ids` of the selected entries; the listing marks entries `já no índice`) on a temporary copy and merges the result into `data/trips.json` (same-id trips replaced; an old trip with another id whose `[start_timestamp, +duration_min]` overlaps new ones is also replaced, with a warning listing its id and video files, which are never deleted, but only if every overlapping new entry has video for at least as many cameras; otherwise the old one stays and the overlapping new entries with fewer cameras are rejected (warning lists their files left on disk); a same-id re-import without any video keeps the old entry; drives are only compared with drives and `stop`/`video` entries with each other; an entry whose id is already in the index with another `kind` is not built (its merged files would be overwritten); others kept; trips without `start_timestamp` are never removed), backing up the old index to `working_data/backups/`.
+- `src/sharing/` (share export, phase 1: prepares a sanitized tree to publish, never uploads; state lives in gitignored `working_data/share/`: `manifest.json`, `staging/`, `cache/`):
+  - `manifest.py`: `manifest.json` of shared entries (`trip_id`, random `share_id`, `visibility` `open`/`private`, `cameras` (at least one), `title`) plus the `published` digests; changing visibility issues a new `share_id` (the old link stops working). `load_manifest` validates the file (`share_id` must match `[A-Za-z0-9_-]{22}` since it becomes object keys and paths).
+  - `export.py`: sanitized trip document (whitelisted fields only, so no `video_notes`; the trip `id` is replaced by the `share_id`, video paths by object keys) and the private index (`p/index.json`); object keys `a/` (open) and `p/` (private).
+  - `transcode.py`: cached H.264 720p, no audio, limited (TV) range transcode of the merged videos (`ensure_transcoded`, cache key from file identity, encoder settings and `TRANSCODE_VERSION`).
+  - `stage.py`: `resolve_entries`, `build_staging` (replaces `staging/` wholesale, hard-links or copies the cached videos), `plan_publish` (upload/delete/unchanged by digest) and `format_plan`.
+  - `share.py`: CLI, Portuguese UI. `listar`, `adicionar ID (--aberta|--privada)` (visibility is required; `--aberta` = anyone with the link, no login, never listed publicly; `--privada` = only invited friends, after logging in), `alterar`, `remover`, `preparar` (never changes the manifest). `--indice` and `--pasta` work before or after the subcommand. Exit 2 on any user-facing error.
 - `src/processing/http_server.py`: Range-capable static server used by `run.sh` (needed to seek in large videos).
 - `tools/refresh_video_sync.py --disco <mount> [--dry-run]`: recomputes points and `video_sync` for already-imported trips without re-merging video (backs up the index first). It refuses indexes that contain any trajectory trip (the NMEA archives and merge-report sections it needs are missing for them).
 - `tools/extract_photos.sh`, `tools/cdp-shot.js` (headless-Chrome screenshot, Node 22+), `tools/debug_videos.sh`, `tools/install_fftools.sh`.
@@ -177,6 +185,7 @@ build.sh  run.sh  watch.sh        # entry points
 AGENTS.md  LOCAL_SETUP.md  README.md  LICENSE
 src/extraction/    build_database.py, build_database_parallel.py, build_from_trajectory.py, trajectory.py, video_timeline.py, ddpai_route_improved.py (reference)
 src/processing/    trip_import.py, http_server.py, merge_trips.py (legacy)
+src/sharing/       manifest.py, export.py, transcode.py, stage.py, share.py (share export CLI)
 src/video/         merge_videos.py (legacy wrapper)
 tools/             build_parallel.sh, refresh_video_sync.py, extract_photos.sh, cdp-shot.js, debug_videos.sh, install_fftools.sh
 tests/             unittest suite (test_*.py), trip_model_cases.js, manual frontend checklist

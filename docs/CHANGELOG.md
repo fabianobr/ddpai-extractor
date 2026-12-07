@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Share export (phase 1)**: `python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar` chooses
+  which trips to share (open: anyone with the link, no login, never listed publicly; private: only invited friends, after logging in; per camera), transcodes the videos to H.264 720p without audio
+  (cached), and builds a sanitized `staging/` tree with a publish plan; nothing is uploaded
 - Trajectory GPS source: trips are built from `DCIM/205trajectory` (`src/extraction/trajectory.py`,
   `src/extraction/build_from_trajectory.py`), including trips whose video was already overwritten
 - `trip_import --fonte {auto,trajeto,gps}` (`auto` prefers `205trajectory`); disk detection accepts
