@@ -55,6 +55,12 @@ computador (por exemplo, importando em uma máquina em UTC), defina
 DDPAI_CAMERA_UTC_OFFSET_S=10800 python3 -m src.processing.trip_import --data 2026-11-21
 ```
 
+Os vídeos gravados com o carro parado (câmera ligada) ou em trechos muito curtos
+também entram: aparecem na lista como "parada", com o vídeo e o ponto do mapa.
+Gravações sem nenhum ponto de trajeto aparecem como "vídeo sem GPS", no ponto
+conhecido mais próximo. A listagem marca o que já está no índice ("já no
+índice"), então dá para escolher só as entradas novas.
+
 Quando o disco tem também os arquivos `.git`, o importador mede o relógio da
 trajetória contra eles e avisa se o valor padrão estiver errado. Reimportar um
 dia já importado por outra fonte substitui as viagens do mesmo período (os

@@ -1186,7 +1186,7 @@ def save_merge_report(report_file, report_lines):
 
 
 def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_dir,
-                  merge_info, calibration=None):
+                  merge_info, calibration=None, require_motion=True):
     """Validate, merge videos and build the JSON trip dict for one group of GPS points.
 
     ``all_points`` must be sorted by timestamp; ``rear_videos``/``front_videos`` are the
@@ -1199,10 +1199,13 @@ def assemble_trip(group_id, all_points, rear_videos, front_videos, merged_video_
     ``calibration`` (see video_timeline.build_video_sync) replaces the clock offset
     estimate for points that carry no ``camera_segment``.
 
+    ``require_motion=False`` (stops and footage without GPS) only requires some points: the video
+    matters there, not speed or altitude.
+
     Returns the trip dict, or None when GPS validation fails (nothing is merged).
     """
     # Validate GPS (mandatory)
-    gps_errors = validate_gps(all_points)
+    gps_errors = validate_gps(all_points) if require_motion else ([] if all_points else ["No GPS data extracted"])
     if gps_errors:
         print(f"  ❌ Skipping group {group_id} (GPS validation failed):")
         for err in gps_errors:
