@@ -1,9 +1,8 @@
-from __future__ import annotations
-
 import json
 import os
 import secrets
 from pathlib import Path
+from typing import List, Optional
 
 CAMERAS = ('front', 'rear')
 VISIBILITIES = ('open', 'private')
@@ -71,14 +70,14 @@ def save_manifest(path: Path, manifest: dict) -> None:
         raise
 
 
-def find_entry(manifest: dict, trip_id: str) -> dict | None:
+def find_entry(manifest: dict, trip_id: str) -> Optional[dict]:
     for entry in manifest['entries']:
         if entry['trip_id'] == trip_id:
             return entry
     return None
 
 
-def add_entry(manifest: dict, trip: dict, visibility: str, cameras: list[str], title: str | None = None) -> dict:
+def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], title: Optional[str] = None) -> dict:
     trip_id = str(trip['id'])
     if find_entry(manifest, trip_id):
         raise ManifestError('Viagem já adicionada')
@@ -101,7 +100,7 @@ def add_entry(manifest: dict, trip: dict, visibility: str, cameras: list[str], t
     return entry
 
 
-def update_entry(manifest: dict, trip: dict, visibility: str | None = None, cameras: list[str] | None = None, title: str | None = None) -> dict:
+def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, cameras: Optional[List[str]] = None, title: Optional[str] = None) -> dict:
     trip_id = str(trip['id'])
     entry = find_entry(manifest, trip_id)
     if not entry:
