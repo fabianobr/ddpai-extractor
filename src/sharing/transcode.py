@@ -1,0 +1,84 @@
+import hashlib
+import os
+import subprocess
+from pathlib import Path
+from typing import List, Tuple
+
+from src.extraction.build_database import OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
+
+TRANSCODE_VERSION = 1
+DURATION_TOLERANCE_S = 1.0
+
+
+class TranscodeError(RuntimeError):
+    pass
+
+
+def cache_key(src: Path) -> str:
+    stat = os.stat(src)
+    size = stat.st_size
+    mtime_ns = stat.st_mtime_ns
+    key_str = '{}|{}|{}|{}|{}|{}|{}'.format(
+        src.resolve(), size, mtime_ns, TRANSCODE_VERSION, OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
+    )
+    return hashlib.sha256(key_str.encode('utf-8')).hexdigest()[:32]
+
+
+def transcode_command(src: Path, dst: Path) -> List[str]:
+    cmd = [
+        'ffmpeg', '-y', '-i', str(src),
+        '-map', '0:v:0',
+        '-an',
+        '-c:v', 'libx264',
+        '-crf', str(VIDEO_CRF),
+        '-preset', VIDEO_PRESET,
+        '-vf', f'scale=-2:{OUTPUT_HEIGHT}',
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        '-f', 'mp4',
+        str(dst)
+    ]
+    return cmd
+
+
+def probe_duration(path: Path, runner=subprocess.run) -> float:
+    cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(path)]
+    result = runner(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if result.returncode != 0:
+        raise TranscodeError('Failed to probe duration: {}'.format(result.stderr.strip()))
+    return float(result.stdout.strip())
+
+
+def ensure_transcoded(src: Path, cache_dir: Path, runner=subprocess.run, probe=probe_duration, notify=print) -> Tuple[Path, str]:
+    key = cache_key(src)
+    final = cache_dir / (key + '.mp4')
+    part = cache_dir / (key + '.mp4.part')
+
+    if final.exists():
+        return (final, key)
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    notify('Convertendo {} para 720p (sem áudio)...'.format(src.name))
+
+    try:
+        cmd = transcode_command(src, part)
+        result = runner(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        if result.returncode != 0:
+            raise TranscodeError('Transcoding failed: {}'.format(result.stderr.strip()[-200:] if result.stderr else 'Unknown error'))
+
+        src_duration = probe(src)
+        part_duration = probe(part)
+
+        if abs(part_duration - src_duration) > DURATION_TOLERANCE_S:
+            raise TranscodeError(
+                'Duration mismatch: source {}s, output {}s'.format(src_duration, part_duration)
+            )
+
+        os.replace(str(part), str(final))
+        notify('Conversão concluída: {}'.format(src.name))
+        return (final, key)
+
+    except BaseException:
+        if part.exists():
+            part.unlink()
+        raise

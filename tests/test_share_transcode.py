@@ -1,0 +1,127 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from src.extraction.build_database import OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
+from src.sharing.transcode import (
+    TranscodeError,
+    cache_key,
+    ensure_transcoded,
+    transcode_command,
+)
+
+
+def contains_run(cmd, seq):
+    """True when seq appears as consecutive items in cmd."""
+    n = len(seq)
+    return any(cmd[i:i + n] == seq for i in range(len(cmd) - n + 1))
+
+
+def silent(_msg):
+    pass
+
+
+class FakeResult(object):
+    def __init__(self, returncode):
+        self.returncode = returncode
+        self.stdout = ''
+        self.stderr = ''
+
+
+def writing_runner(payload=b'video', returncode=0):
+    """Fake ffmpeg: writes bytes to the output path (cmd[-1]) and returns returncode."""
+    def runner(cmd, **kwargs):
+        Path(cmd[-1]).write_bytes(payload)
+        return FakeResult(returncode)
+    return runner
+
+
+def fake_probe(src, src_duration, out_duration):
+    """Fake ffprobe: the source path gets src_duration, any other path (the output) out_duration."""
+    def probe(path, runner=None):
+        return src_duration if Path(path) == src else out_duration
+    return probe
+
+
+class TestShareTranscode(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.src = self.root / 'source.mp4'
+        self.src.write_bytes(b'original footage')
+        self.cache = self.root / 'cache'
+        self.cache.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_command_has_required_settings(self):
+        cmd = transcode_command(Path('in.mp4'), Path('out.part'))
+        self.assertEqual(cmd[0], 'ffmpeg')
+        for flag in (['-c:v', 'libx264'], ['-crf', str(VIDEO_CRF)], ['-preset', VIDEO_PRESET],
+                     ['-vf', 'scale=-2:{}'.format(OUTPUT_HEIGHT)], ['-pix_fmt', 'yuv420p'],
+                     ['-movflags', '+faststart'], ['-f', 'mp4'], ['-map', '0:v:0']):
+            self.assertTrue(contains_run(cmd, flag), flag)
+        self.assertIn('-an', cmd)
+        self.assertNotIn('-c:a', cmd)
+        self.assertEqual(cmd[-1], 'out.part')
+
+    def test_cache_key_is_stable_for_same_file(self):
+        self.assertEqual(cache_key(self.src), cache_key(self.src))
+        self.assertRegex(cache_key(self.src), r'^[0-9a-f]{32}$')
+
+    def test_cache_key_changes_with_mtime(self):
+        before = cache_key(self.src)
+        st = os.stat(str(self.src))
+        os.utime(str(self.src), ns=(st.st_atime_ns, st.st_mtime_ns + 5000000000))
+        self.assertNotEqual(cache_key(self.src), before)
+
+    def test_cache_hit_skips_ffmpeg(self):
+        key = cache_key(self.src)
+        cached = self.cache / '{}.mp4'.format(key)
+        cached.write_bytes(b'already done')
+        runner = mock.Mock()
+        path, got_key = ensure_transcoded(self.src, self.cache, runner=runner,
+                                          probe=fake_probe(self.src, 120.0, 120.0), notify=silent)
+        self.assertEqual(path, cached)
+        self.assertEqual(got_key, key)
+        runner.assert_not_called()
+
+    def test_success_renames_part_into_cache(self):
+        probe = fake_probe(self.src, 120.0, 120.4)
+        path, key = ensure_transcoded(self.src, self.cache, runner=writing_runner(),
+                                      probe=probe, notify=silent)
+        self.assertEqual(path, self.cache / '{}.mp4'.format(key))
+        self.assertTrue(path.exists())
+        self.assertEqual(path.read_bytes(), b'video')
+        self.assertEqual([p.name for p in self.cache.iterdir() if p.name.endswith('.part')], [])
+
+    def test_failed_run_leaves_no_cache_file(self):
+        with self.assertRaises(TranscodeError):
+            ensure_transcoded(self.src, self.cache, runner=writing_runner(returncode=1),
+                              probe=fake_probe(self.src, 120.0, 120.0), notify=silent)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_keyboard_interrupt_removes_part_and_reraises(self):
+        def interrupted(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b'partial')
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            ensure_transcoded(self.src, self.cache, runner=interrupted,
+                              probe=fake_probe(self.src, 120.0, 120.0), notify=silent)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_short_output_is_rejected(self):
+        with self.assertRaises(TranscodeError) as ctx:
+            ensure_transcoded(self.src, self.cache, runner=writing_runner(),
+                              probe=fake_probe(self.src, 120.0, 100.0), notify=silent)
+        message = str(ctx.exception)
+        self.assertIn('120', message)
+        self.assertIn('100', message)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
