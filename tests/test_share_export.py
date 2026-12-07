@@ -133,11 +133,12 @@ class TestShareExport(unittest.TestCase):
         item = index_item(full_trip(), entry(visibility='private', cameras=['rear'], title='Serra'))
         self.assertEqual(set(item), {
             'id', 'visibility', 'data', 'label', 'date', 'start_timestamp',
-            'duration_min', 'distance_km', 'kind', 'cameras',
+            'duration_min', 'distance_km', 'kind', 'cameras', 'title',
         })
         self.assertEqual(item['id'], SID)
         self.assertEqual(item['data'], f'p/{SID}.json')
         self.assertEqual(item['label'], 'Serra')
+        self.assertEqual(item['title'], 'Serra')
         self.assertEqual(item['kind'], 'trip')
         self.assertEqual(item['cameras'], ['rear'])
         json.dumps(item)
@@ -161,6 +162,17 @@ class TestShareExport(unittest.TestCase):
             (trip_at('2026-12-01T08:00:00'), entry(share_id='WithTimeShareIdDDDDDDD', trip_id='4')),
         ])
         self.assertEqual([t['id'] for t in idx['trips']], ['WithTimeShareIdDDDDDDD', 'NoTimeShareIdCCCCCCCC'])
+
+    def test_title_is_exported_when_set(self):
+        doc = sanitize_trip(full_trip(), entry(title='Serra do Rio do Rastro'))
+        self.assertEqual(doc['title'], 'Serra do Rio do Rastro')
+        self.assertEqual(index_item(full_trip(), entry(title='Serra do Rio do Rastro'))['title'], 'Serra do Rio do Rastro')
+
+    def test_title_absent_when_not_set(self):
+        self.assertNotIn('title', sanitize_trip(full_trip(), entry(title=None)))
+        self.assertNotIn('title', index_item(full_trip(), entry(title=None)))
+        self.assertNotIn('title', sanitize_trip(full_trip(), entry(title='')))
+        self.assertNotIn('title', index_item(full_trip(), entry(title='')))
 
 
 if __name__ == '__main__':

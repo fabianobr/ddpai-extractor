@@ -16,6 +16,11 @@ def video_key(entry: Dict[str, Any], camera: str) -> str:
     return '{prefix}/v/{sid}_{camera}.mp4'.format(prefix=PREFIX[entry['visibility']], sid=entry['share_id'], camera=camera)
 
 
+def _has_title(entry: Dict[str, Any]) -> bool:
+    """Return True when the entry carries a non-empty owner title."""
+    return isinstance(entry.get('title'), str) and entry['title'] != ''
+
+
 def sanitize_trip(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
     """Sanitize a trip for sharing, copying only allowed fields and adding video paths."""
     result = {}
@@ -30,6 +35,8 @@ def sanitize_trip(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]
 
     # Set label based on title or original label
     result['label'] = entry['title'] if entry.get('title') is not None else trip.get('label')
+    if _has_title(entry):
+        result['title'] = entry['title']
 
     # Set video paths
     result['video_front'] = video_key(entry, 'front') if 'front' in entry['cameras'] else None
@@ -76,6 +83,8 @@ def index_item(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
         'kind': trip.get('kind', 'trip'),
         'cameras': list(entry['cameras']),
     }
+    if _has_title(entry):
+        item['title'] = entry['title']
     return item
 
 
