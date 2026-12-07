@@ -1,0 +1,259 @@
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from src.sharing import share
+
+TRIP_ID = '20261201080000'
+OLD_ID = '20261130090000'
+STOP_ID = '20261202100000'
+NO_VIDEO_ID = '20261203110000'
+
+
+def make_trip(trip_id, cameras=('front', 'rear'), kind=None, date='2026-12-01'):
+    trip = {
+        'id': trip_id,
+        'label': 'Viagem de teste',
+        'date': date,
+        'duration_min': 10.0,
+        'distance_km': 5.5,
+        'max_speed': 80.0,
+        'avg_speed': 40.0,
+        'points': [{'lat': -10.5, 'lon': -20.5, 'alt': 1.0, 'speed': 10.0}],
+        'video_front': None,
+        'video_rear': None,
+        'video_status': 'ok',
+        'video_notes': [],
+        'idle_segments': [],
+        'video_duration_s': 600.0,
+        'start_timestamp': '2026-12-01T08:00:00',
+    }
+    if kind:
+        trip['kind'] = kind
+    for camera in cameras:
+        trip['video_' + camera] = 'merged_videos/{}_{}.mp4'.format(trip_id, camera)
+    return trip
+
+
+def fake_transcoder(src, cache_dir):
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dst = cache_dir / (src.stem + '.mp4')
+    shutil.copyfile(str(src), str(dst))
+    return dst, 'k-' + src.stem
+
+
+def missing_ffmpeg_transcoder(src, cache_dir):
+    raise FileNotFoundError(2, 'No such file or directory', 'ffmpeg')
+
+
+class ShareCliTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        base = Path(self._tmp.name)
+        self.root = base / 'repo'
+        self.root.mkdir()
+        self.pasta = base / 'share'
+        self.index = base / 'trips.json'
+        trips = [
+            make_trip(OLD_ID, date='2026-11-30'),
+            make_trip(TRIP_ID),
+            make_trip(STOP_ID, cameras=('front',), kind='stop', date='2026-12-02'),
+            make_trip(NO_VIDEO_ID, cameras=(), kind='video', date='2026-12-03'),
+        ]
+        self.index.write_text(json.dumps({'trips': trips}), encoding='utf-8')
+        for trip in trips:
+            for camera in ('front', 'rear'):
+                rel = trip.get('video_' + camera)
+                if rel:
+                    path = self.root / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'fake-video-' + camera.encode('ascii') * 10)
+        patcher = mock.patch.object(share, 'ROOT', self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.manifest_path = self.pasta / 'manifest.json'
+
+    def invoke(self, *args, **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        argv = list(args) + ['--indice', str(self.index), '--pasta', str(self.pasta)]
+        code = share.main(argv, out=out, err=err, **kwargs)
+        return code, out.getvalue(), err.getvalue()
+
+    def run_code(self, *args, **kwargs):
+        return self.invoke(*args, **kwargs)[0]
+
+    def run_out(self, *args, **kwargs):
+        return self.invoke(*args, **kwargs)[1]
+
+    def manifest(self):
+        with open(str(self.manifest_path), encoding='utf-8') as f:
+            return json.load(f)
+
+    def test_add_requires_visibility(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID), 2)
+        self.assertFalse(self.manifest_path.exists())
+
+    def test_visibility_flags_are_mutually_exclusive(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--privada'), 2)
+
+    def test_add_defaults_to_every_camera_with_video(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta'), 0)
+        entry = self.manifest()['entries'][0]
+        self.assertEqual(entry['trip_id'], TRIP_ID)
+        self.assertEqual(entry['visibility'], 'open')
+        self.assertEqual(sorted(entry['cameras']), ['front', 'rear'])
+
+    def test_add_list_alter_remove_flow(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada', '--cameras', 'dianteira'), 0)
+        entry = self.manifest()['entries'][0]
+        self.assertEqual(entry['visibility'], 'private')
+        self.assertEqual(entry['cameras'], ['front'])
+        listing = self.run_out('listar')
+        self.assertIn('privada', listing)
+        old_share_id = entry['share_id']
+        out = self.run_out('alterar', TRIP_ID, '--aberta')
+        self.assertIn('O link antigo deixa de funcionar.', out)
+        entry = self.manifest()['entries'][0]
+        self.assertEqual(entry['visibility'], 'open')
+        self.assertNotEqual(entry['share_id'], old_share_id)
+        self.assertEqual(self.run_code('remover', TRIP_ID), 0)
+        self.assertEqual(self.manifest()['entries'], [])
+
+    def test_alter_without_visibility_change_keeps_link(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        share_id = self.manifest()['entries'][0]['share_id']
+        out = self.run_out('alterar', TRIP_ID, '--titulo', 'Passeio', '--cameras', 'traseira')
+        self.assertNotIn('O link antigo', out)
+        entry = self.manifest()['entries'][0]
+        self.assertEqual(entry['share_id'], share_id)
+        self.assertEqual(entry['title'], 'Passeio')
+        self.assertEqual(entry['cameras'], ['rear'])
+
+    def test_title_is_stored_on_add(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--titulo', 'Serra'), 0)
+        self.assertEqual(self.manifest()['entries'][0]['title'], 'Serra')
+
+    def test_list_shows_kinds_newest_first_and_state(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        lines = [l for l in self.run_out('listar').splitlines() if l.strip()]
+        ids = [next(i for i in (OLD_ID, TRIP_ID, STOP_ID, NO_VIDEO_ID) if i in l) for l in lines]
+        self.assertEqual(ids, [NO_VIDEO_ID, STOP_ID, TRIP_ID, OLD_ID])
+        by_id = dict(zip(ids, lines))
+        self.assertIn('vídeo sem GPS', by_id[NO_VIDEO_ID])
+        self.assertIn('parada', by_id[STOP_ID])
+        self.assertIn('viagem', by_id[TRIP_ID])
+        self.assertIn('aberta', by_id[TRIP_ID])
+        self.assertIn('—', by_id[OLD_ID])
+        self.assertIn('2026-12-01', by_id[TRIP_ID])
+        self.assertIn('5.5', by_id[TRIP_ID])
+
+    def test_unknown_id_exits_2_with_message(self):
+        code, _, err = self.invoke('adicionar', '999', '--aberta')
+        self.assertEqual(code, 2)
+        self.assertIn('999', err)
+        code, _, err = self.invoke('alterar', '999', '--aberta')
+        self.assertEqual(code, 2)
+        self.assertIn('999', err)
+        code, _, err = self.invoke('remover', '999')
+        self.assertEqual(code, 2)
+        self.assertIn('999', err)
+
+    def test_add_twice_exits_2(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta'), 0)
+        code, _, err = self.invoke('adicionar', TRIP_ID, '--privada')
+        self.assertEqual(code, 2)
+        self.assertTrue(err.strip())
+
+    def test_camera_without_video_exits_2(self):
+        code, _, err = self.invoke('adicionar', STOP_ID, '--aberta', '--cameras', 'traseira')
+        self.assertEqual(code, 2)
+        self.assertTrue(err.strip())
+
+    def test_camera_names_are_portuguese(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--cameras', 'front'), 2)
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--cameras', 'dianteira,rear'), 2)
+
+    def test_unreadable_index_exits_2(self):
+        self.index.write_text('{nao e json', encoding='utf-8')
+        code, _, err = self.invoke('listar')
+        self.assertEqual(code, 2)
+        self.assertIn(str(self.index), err)
+
+    def test_missing_index_exits_2(self):
+        self.index.unlink()
+        self.assertEqual(self.run_code('listar'), 2)
+
+    def test_corrupt_manifest_exits_2(self):
+        self.pasta.mkdir(parents=True)
+        self.manifest_path.write_text('{nope', encoding='utf-8')
+        code, _, err = self.invoke('listar')
+        self.assertEqual(code, 2)
+        self.assertTrue(err.strip())
+
+    def test_no_subcommand_and_help(self):
+        self.assertEqual(share.main([], out=io.StringIO(), err=io.StringIO()), 2)
+        self.assertEqual(share.main(['--help'], out=io.StringIO(), err=io.StringIO()), 0)
+
+    def test_global_options_accepted_before_subcommand(self):
+        out, err = io.StringIO(), io.StringIO()
+        code = share.main(['--indice', str(self.index), '--pasta', str(self.pasta), 'listar'], out=out, err=err)
+        self.assertEqual(code, 0)
+        self.assertIn(TRIP_ID, out.getvalue())
+
+    def test_prepare_builds_staging_and_leaves_manifest_unchanged(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        before = self.manifest_path.read_bytes()
+        code, out, err = self.invoke('preparar', transcoder=fake_transcoder)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.pasta / 'staging' / 'p' / 'index.json').is_file())
+        self.assertTrue((self.pasta / 'cache').is_dir())
+        self.assertEqual(self.manifest_path.read_bytes(), before)
+        self.assertIn('enviar', out.lower())
+
+    def test_prepare_without_entries_still_builds_index(self):
+        code, out, err = self.invoke('preparar', transcoder=fake_transcoder)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.pasta / 'staging' / 'p' / 'index.json').is_file())
+
+    def test_prepare_missing_video_exits_2(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        (self.root / 'merged_videos' / (TRIP_ID + '_front.mp4')).unlink()
+        code, _, err = self.invoke('preparar', transcoder=fake_transcoder)
+        self.assertEqual(code, 2)
+        self.assertIn(TRIP_ID, err)
+
+    def test_prepare_trip_missing_from_index_exits_2(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.index.write_text(json.dumps({'trips': []}), encoding='utf-8')
+        code, _, err = self.invoke('preparar', transcoder=fake_transcoder)
+        self.assertEqual(code, 2)
+        self.assertIn(TRIP_ID, err)
+
+    def test_prepare_missing_ffmpeg_exits_2_in_portuguese(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        before = self.manifest_path.read_bytes()
+        code, _, err = self.invoke('preparar', transcoder=missing_ffmpeg_transcoder)
+        self.assertEqual(code, 2)
+        self.assertIn('ffmpeg', err)
+        self.assertNotIn('Traceback', err)
+        self.assertEqual(self.manifest_path.read_bytes(), before)
+
+    def test_prepare_transcode_error_exits_2(self):
+        from src.sharing.transcode import TranscodeError
+
+        def failing(src, cache_dir):
+            raise TranscodeError('falhou')
+
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        code, _, err = self.invoke('preparar', transcoder=failing)
+        self.assertEqual(code, 2)
+        self.assertIn('falhou', err)
+
+
+if __name__ == '__main__':
+    unittest.main()
