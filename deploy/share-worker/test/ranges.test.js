@@ -104,3 +104,32 @@ test('objectResponse sets the JSON content type from the extension', async () =>
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Content-Type'), 'application/json; charset=utf-8');
 });
+
+function reqIfRange(ifRange) {
+  return new Request('https://viagens.example.com/a/v/x', {
+    headers: { Range: 'bytes=0-99', 'If-Range': ifRange },
+  });
+}
+
+test('If-Range equal to the ETag keeps the 206', async () => {
+  const bucket = new FakeBucket({ [KEY]: makeObject(1000) });
+  const res = await objectResponse(bucket, KEY, reqIfRange(`"etag-${KEY}"`), CC);
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get('Content-Range'), 'bytes 0-99/1000');
+});
+
+test('If-Range with another ETag serves the whole object (200)', async () => {
+  const bucket = new FakeBucket({ [KEY]: makeObject(1000) });
+  const res = await objectResponse(bucket, KEY, reqIfRange('"etag-other"'), CC);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Length'), '1000');
+  assert.equal(res.headers.get('Content-Range'), null);
+  assert.equal((await res.arrayBuffer()).byteLength, 1000);
+});
+
+test('If-Range with a date serves 200', async () => {
+  const bucket = new FakeBucket({ [KEY]: makeObject(1000) });
+  const res = await objectResponse(bucket, KEY, reqIfRange('Wed, 21 Oct 2026 07:28:00 GMT'), CC);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Range'), null);
+});

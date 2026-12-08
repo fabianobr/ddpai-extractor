@@ -354,3 +354,72 @@ test('the default JWKS fetch has a timeout and a hang fails closed as jwks', asy
     globalThis.fetch = realFetch;
   }
 });
+
+// ---- stale JWKS during an outage -------------------------------------------
+
+function flaky() {
+  const f = async () => {
+    f.calls += 1;
+    if (f.down) throw new Error('certs endpoint down');
+    return { keys: [main.jwk] };
+  };
+  f.calls = 0;
+  f.down = false;
+  return f;
+}
+
+async function verifyAt(fetchJwks, now, kid = 'k1') {
+  const t = await signJwt(main.privateKey, { alg: 'RS256', kid }, payload({}, now));
+  return verifyAccess(req(t), ENV, { now, fetchJwks });
+}
+
+test('stale keys are reused when the refresh fails', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  fetchJwks.down = true;
+  const result = await verifyAt(fetchJwks, NOW + 61 * 60_000);
+  assert.deepEqual(result, { ok: true, email: 'amigo@example.com' });
+  assert.equal(fetchJwks.calls, 2);
+});
+
+test('stale keys expire after 24 h', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  fetchJwks.down = true;
+  assert.equal((await verifyAt(fetchJwks, NOW + 23 * 3_600_000)).ok, true);
+  const result = await verifyAt(fetchJwks, NOW + 25 * 3_600_000);
+  assert.deepEqual(result, { ok: false, reason: 'jwks' });
+});
+
+test('a failing refresh is retried at most once per 60 s', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  fetchJwks.down = true;
+  const t0 = NOW + 61 * 60_000;
+  assert.equal((await verifyAt(fetchJwks, t0)).ok, true);
+  assert.equal(fetchJwks.calls, 2);
+  assert.equal((await verifyAt(fetchJwks, t0 + 10_000)).ok, true);
+  assert.equal(fetchJwks.calls, 2);
+  assert.equal((await verifyAt(fetchJwks, t0 + 61_000)).ok, true);
+  assert.equal(fetchJwks.calls, 3);
+});
+
+test('an unknown kid during an outage is rate limited with the same attempt clock', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  fetchJwks.down = true;
+  const t0 = NOW + 61 * 60_000;
+  assert.equal((await verifyAt(fetchJwks, t0)).ok, true); // TTL refresh attempt fails
+  assert.equal((await verifyAt(fetchJwks, t0 + 5_000, 'nope')).reason, 'kid');
+  assert.equal(fetchJwks.calls, 2);
+});
+
+test('stale keys cached for another certs URL are not reused', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  fetchJwks.down = true;
+  const t = await signJwt(main.privateKey, { alg: 'RS256', kid: 'k1' }, payload({}, NOW + 61 * 60_000));
+  const otherEnv = { ACCESS_TEAM_DOMAIN: 'outra.cloudflareaccess.com', ACCESS_AUD: AUD };
+  const result = await verifyAccess(req(t), otherEnv, { now: NOW + 61 * 60_000, fetchJwks });
+  assert.deepEqual(result, { ok: false, reason: 'jwks' });
+});
