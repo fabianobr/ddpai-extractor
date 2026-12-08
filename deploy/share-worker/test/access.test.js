@@ -391,6 +391,18 @@ test('stale keys expire after 24 h', async () => {
   assert.deepEqual(result, { ok: false, reason: 'jwks' });
 });
 
+test('keys older than 24 h inside the 60 s attempt gate fail closed without refetching', async () => {
+  const fetchJwks = flaky();
+  assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
+  assert.equal(fetchJwks.calls, 1);
+  fetchJwks.down = true;
+  const t0 = NOW + 25 * 3_600_000;
+  assert.deepEqual(await verifyAt(fetchJwks, t0), { ok: false, reason: 'jwks' });
+  assert.equal(fetchJwks.calls, 2);
+  assert.deepEqual(await verifyAt(fetchJwks, t0 + 10_000), { ok: false, reason: 'jwks' });
+  assert.equal(fetchJwks.calls, 2);
+});
+
 test('a failing refresh is retried at most once per 60 s', async () => {
   const fetchJwks = flaky();
   assert.equal((await verifyAt(fetchJwks, NOW)).ok, true);
