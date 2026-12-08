@@ -7,8 +7,10 @@ from typing import List, Tuple
 
 from src.extraction.build_database import OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
 
-TRANSCODE_VERSION = 2
+TRANSCODE_VERSION = 3
 DURATION_TOLERANCE_S = 1.0
+MAXRATE = '2500k'
+BUFSIZE = '5000k'
 
 
 class TranscodeError(RuntimeError):
@@ -19,8 +21,9 @@ def cache_key(src: Path) -> str:
     stat = os.stat(src)
     size = stat.st_size
     mtime_ns = stat.st_mtime_ns
-    key_str = '{}|{}|{}|{}|{}|{}|{}'.format(
-        src.resolve(), size, mtime_ns, TRANSCODE_VERSION, OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET
+    key_str = '{}|{}|{}|{}|{}|{}|{}|{}|{}'.format(
+        src.resolve(), size, mtime_ns, TRANSCODE_VERSION, OUTPUT_HEIGHT, VIDEO_CRF, VIDEO_PRESET,
+        MAXRATE, BUFSIZE
     )
     return hashlib.sha256(key_str.encode('utf-8')).hexdigest()[:32]
 
@@ -33,6 +36,8 @@ def transcode_command(src: Path, dst: Path) -> List[str]:
         '-c:v', 'libx264',
         '-crf', str(VIDEO_CRF),
         '-preset', VIDEO_PRESET,
+        '-maxrate', MAXRATE,
+        '-bufsize', BUFSIZE,
         '-vf', f'scale=-2:{OUTPUT_HEIGHT}:out_range=tv',
         '-pix_fmt', 'yuv420p',
         '-color_range', 'tv',

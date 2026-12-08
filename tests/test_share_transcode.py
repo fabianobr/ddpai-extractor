@@ -77,8 +77,24 @@ class TestShareTranscode(unittest.TestCase):
         self.assertNotIn('-c:a', cmd)
         self.assertEqual(cmd[-1], 'out.part')
 
+    def test_command_caps_bitrate_after_crf(self):
+        cmd = transcode_command(Path('in.mp4'), Path('out.part'))
+        self.assertTrue(contains_run(cmd, ['-maxrate', '2500k']))
+        self.assertTrue(contains_run(cmd, ['-bufsize', '5000k']))
+        crf_at = cmd.index('-crf')
+        self.assertLess(crf_at, cmd.index('-maxrate'))
+        self.assertLess(crf_at, cmd.index('-bufsize'))
+
     def test_transcode_version_invalidates_old_cache_entries(self):
         self.assertGreaterEqual(transcode.TRANSCODE_VERSION, 2)
+
+    def test_transcode_version_is_3_for_bitrate_cap(self):
+        self.assertEqual(transcode.TRANSCODE_VERSION, 3)
+
+    def test_cache_key_changes_with_maxrate(self):
+        before = cache_key(self.src)
+        with mock.patch.object(transcode, 'MAXRATE', '4000k'):
+            self.assertNotEqual(cache_key(self.src), before)
 
     def test_cache_key_is_stable_for_same_file(self):
         self.assertEqual(cache_key(self.src), cache_key(self.src))
