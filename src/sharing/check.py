@@ -10,7 +10,7 @@ TIMEOUT_S = 15
 MAX_BODY = 64 * 1024
 USER_AGENT = 'ddpai-share-check'
 RANGE_HEADERS = {'Range': 'bytes=0-1'}
-LOGIN_STATUSES = (302, 303, 401, 403)
+LOGIN_REDIRECT_STATUSES = (302, 303)
 ACCESS_HOST_SUFFIX = '.cloudflareaccess.com'
 ACCESS_PATH_PART = '/cdn-cgi/access/'
 SHARE_MODE_MARKER = '"mode": "share"'
@@ -56,14 +56,17 @@ def _redirect_goes_to_login(location: str, hostname: str) -> bool:
 
 def _blocked_without_login(status: int, headers: Dict[str, str], body: bytes,
                            hostname: str) -> Tuple[bool, str]:
-    if status not in LOGIN_STATUSES:
-        return False, 'esperado 302, 303, 401 ou 403, veio {}'.format(status)
-    if status in (302, 303):
-        location = headers.get('location')
-        if not location:
-            return False, 'redirecionamento {} sem cabeçalho location'.format(status)
-        if not _redirect_goes_to_login(location, hostname):
-            return False, 'redirecionou para {}, não para o login'.format(location)
+    """Only the Access login redirect counts: the Worker's own 401/403 means no Access app covers /p."""
+    if status in (401, 403):
+        return False, ('veio {} do Worker, não o login do Cloudflare Access: '
+                       'o aplicativo Access não cobre /p'.format(status))
+    if status not in LOGIN_REDIRECT_STATUSES:
+        return False, 'esperado 302 ou 303 para o login do Access, veio {}'.format(status)
+    location = headers.get('location')
+    if not location:
+        return False, 'redirecionamento {} sem cabeçalho location'.format(status)
+    if not _redirect_goes_to_login(location, hostname):
+        return False, 'redirecionou para {}, não para o login'.format(location)
     return True, ''
 
 

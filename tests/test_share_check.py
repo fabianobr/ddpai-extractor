@@ -25,7 +25,7 @@ GOOD_HEADERS = {
     'x-content-type-options': 'nosniff',
 }
 SHARE_CONFIG_BODY = b'window.SHARE_CONFIG = {"mode": "share"};\n'
-LOGIN = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login/' + HOST})
+LOGIN = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login/share.example.net?x=1'})
 
 
 def good_responses():
@@ -36,8 +36,8 @@ def good_responses():
         (BASE + '/nao-existe', ()): (404, {}),
         (BASE + '/p/index.json', ()): LOGIN,
         (BASE + '/p/entrar?volta=', ()): LOGIN,
-        (BASE + '/p/{}.json'.format(SID_P), ()): (403, {}),
-        (BASE + '/p/v/{}_rear.mp4'.format(SID_P), tuple(RANGE.items())): (403, {}),
+        (BASE + '/p/{}.json'.format(SID_P), ()): LOGIN,
+        (BASE + '/p/v/{}_rear.mp4'.format(SID_P), tuple(RANGE.items())): LOGIN,
         (BASE + '/a/{}.json'.format(SID_A), ()): (200, {}),
         (BASE + '/a/v/{}_front.mp4'.format(SID_A), tuple(RANGE.items())):
             (206, {'content-range': 'bytes 0-1/1000'}),
@@ -88,6 +88,29 @@ class RunChecksTest(unittest.TestCase):
         failed = [r for r in results if not r[0]]
         self.assertEqual(len(failed), 1)
         self.assertIn('200', failed[0][2])
+
+    def test_worker_403_on_private_means_access_missing(self):
+        for status in (401, 403):
+            responses = good_responses()
+            responses[(BASE + '/p/index.json', ())] = (status, {})
+            results, _ = run(responses)
+            failed = [r for r in results if not r[0]]
+            self.assertEqual(len(failed), 1, status)
+            self.assertIn('/p/index.json', failed[0][1])
+            self.assertIn(str(status), failed[0][2])
+            self.assertIn('Worker', failed[0][2])
+            self.assertIn('Access', failed[0][2])
+
+    def test_worker_403_on_private_key_and_entrar_is_failure(self):
+        for url, headers in ((BASE + '/p/{}.json'.format(SID_P), ()),
+                             (BASE + '/p/v/{}_rear.mp4'.format(SID_P), tuple(RANGE.items())),
+                             (BASE + '/p/entrar?volta=', ())):
+            responses = good_responses()
+            responses[(url, headers)] = (403, {})
+            results, _ = run(responses)
+            failed = [r for r in results if not r[0]]
+            self.assertEqual(len(failed), 1, url)
+            self.assertIn('Access', failed[0][2])
 
     def test_redirect_elsewhere_is_failure(self):
         responses = good_responses()

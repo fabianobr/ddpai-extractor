@@ -518,7 +518,7 @@ class ShareCliTest(unittest.TestCase):
             base + '/nao-existe': (404, {}, b''),
             base + '/p/index.json': (200, {}, b'') if fail else login,
             base + '/p/entrar?volta=': login,
-            base + '/p/{}.json'.format(sid): (403, {}, b''),
+            base + '/p/{}.json'.format(sid): login,
         }
         return lambda url, hdrs: responses[url]
 
