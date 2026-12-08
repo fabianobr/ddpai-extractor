@@ -83,8 +83,8 @@ class PublishTest(unittest.TestCase):
         result = publish.publish([('upload', key)], desired, manifest, self.save, CONFIG, runner)
         self.assertEqual(result, {'uploaded': 1, 'deleted': 0})
         self.assertEqual(runner.calls, [(
-            [publish.rclone_command(), 'copyto', '--s3-no-check-bucket', desired[key]['path'],
-             'r2share:trips-bucket/' + key], ROOT)])
+            [publish.rclone_command(), 'copyto', '--s3-no-check-bucket', '--s3-no-head',
+             desired[key]['path'], 'r2share:trips-bucket/' + key], ROOT)])
         self.assertEqual(manifest['published'][key], desired[key]['digest'])
         self.assertEqual(self.saves, 2)
 
@@ -95,7 +95,7 @@ class PublishTest(unittest.TestCase):
         result = publish.publish([('delete', key)], {}, manifest, self.save, CONFIG, runner)
         self.assertEqual(result, {'uploaded': 0, 'deleted': 1})
         self.assertEqual(runner.calls[0][0],
-                         [publish.rclone_command(), 'deletefile', 'r2share:trips-bucket/' + key])
+                         [publish.rclone_command(), 'delete', 'r2share:trips-bucket/' + key])
         self.assertEqual(manifest['published'], {'p/index.json': 'x'})
         self.assertEqual(self.saves, 1)
 

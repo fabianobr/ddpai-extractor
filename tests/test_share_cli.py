@@ -458,7 +458,7 @@ class ShareCliTest(unittest.TestCase):
                                      ask=self.asker('s'))
         self.assertEqual(code, 0, err)
         verbs = [cmd[1] for cmd, _ in self.calls]
-        self.assertIn('deletefile', verbs)
+        self.assertIn('delete', verbs)
         self.assertEqual(verbs[-1], 'copyto')
         self.assertTrue(all(k.startswith('p/') for k in self.manifest()['published']))
         self.assertIn('removido(s)', out)

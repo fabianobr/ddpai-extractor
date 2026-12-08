@@ -13,6 +13,11 @@ from src.sharing.config import ROOT
 from src.sharing.preview import KEY_RE
 from src.sharing.stage import INDEX_KEY
 
+# rclone flags, verified against the real R2 bucket (rclone 1.60.1):
+# - --s3-no-head: after a PUT, rclone would HEAD key?versionId=..., which R2 answers with 501
+#   Not Implemented (an ERROR log, success only on retry). Integrity still comes from Content-MD5.
+# - `delete` (not `deletefile`): exits 0 when the object does not exist; `deletefile` exits 1 then,
+#   which would make a never-uploaded key impossible to clean up.
 RCLONE_FILE_NOT_FOUND = 4
 
 
@@ -61,11 +66,11 @@ def publish(operations: List[Tuple[str, str]], desired: Dict[str, Dict[str, Any]
             if key not in published:
                 published[key] = ''
                 save()
-            cmd = [rclone_command(), 'copyto', '--s3-no-check-bucket', desired[key]['path'],
-                   remote_path(config, key)]
+            cmd = [rclone_command(), 'copyto', '--s3-no-check-bucket', '--s3-no-head',
+                   desired[key]['path'], remote_path(config, key)]
             verb, ok_codes = 'enviar', (0,)
         elif action == 'delete':
-            cmd = [rclone_command(), 'deletefile', remote_path(config, key)]
+            cmd = [rclone_command(), 'delete', remote_path(config, key)]
             verb, ok_codes = 'remover', (0, RCLONE_FILE_NOT_FOUND)
         else:
             raise PublishError('Operação desconhecida: {!r}'.format(action))
