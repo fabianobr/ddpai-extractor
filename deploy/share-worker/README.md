@@ -53,6 +53,9 @@ Retirar uma entrada aberta pode levar até 5 minutos para sumir para quem já a 
 
 ## Deploy
 
-Fica para a fase 4 (renderizar o `wrangler.toml` a partir da configuração local, bucket R2, domínio,
-aplicativo Access e sincronização dos objetos). Nada de hostname, conta, domínio de equipe, `aud` ou
-e-mail reais entra neste repositório.
+O deploy é feito por `python3 -m src.sharing.share implantar` (monta o shell, renderiza o
+`wrangler.toml` ignorado pelo git a partir de `working_data/share/config.json` e roda
+`wrangler deploy`; `--simular` valida com `--dry-run`). O envio dos vídeos e JSON ao R2 é o
+`publicar`, e `conferir` testa o site publicado. A configuração única (R2, remote do rclone, aplicativo
+Access) e o uso do dia a dia estão em [`docs/SHARING.md`](../../docs/SHARING.md). Nada de hostname,
+conta, domínio de equipe, `aud` ou e-mail reais entra neste repositório.
