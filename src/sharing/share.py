@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Manage which trips are shared and prepare the tree to publish (nothing is uploaded here)."""
+"""Manage which trips are shared, prepare the tree to publish, publish it to the bucket and check the live site.
+
+Only `publicar` (rclone) and `implantar` (wrangler) send anything to Cloudflare; the other commands are local."""
 import argparse
 import contextlib
 import json
@@ -87,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     # subparsers use SUPPRESS so a value given before the subcommand is kept.
     parser = argparse.ArgumentParser(
         prog='python3 -m src.sharing.share',
-        description='Escolhe quais viagens compartilhar e prepara a pasta a publicar (não envia nada).',
+        description='Escolhe quais viagens compartilhar, prepara, publica e confere o site compartilhado.',
     )
 
     def add_globals(p: argparse.ArgumentParser, suppress: bool) -> None:
@@ -379,7 +381,8 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar, publicar, conferir)', file=err)
         return 2
 
-    pasta = Path(args.pasta) if args.pasta else ROOT / 'working_data' / 'share'
+    # Absolute: rclone runs with cwd=ROOT, so the staged file paths must not depend on the caller's cwd.
+    pasta = Path(args.pasta).resolve() if args.pasta else ROOT / 'working_data' / 'share'
     paths = {
         'indice': Path(args.indice) if args.indice else ROOT / 'data' / 'trips.json',
         'manifest': pasta / 'manifest.json',

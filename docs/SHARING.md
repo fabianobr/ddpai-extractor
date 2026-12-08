@@ -93,8 +93,7 @@ exemplos: **substitua** cada um. O CLI recusa os valores de exemplo do modelo (`
   "bucket": "substitua: nome do bucket (ex.: viagens-share)",
   "rclone_remote": "substitua: nome do remote do rclone (ex.: r2viagens)",
   "access_team_domain": "substitua: <equipe>.cloudflareaccess.com",
-  "access_aud": "substitua: AUD Tag, 64 caracteres hexadecimais",
-  "worker_name": "opcional; padrão viagens-share"
+  "access_aud": "substitua: AUD Tag, 64 caracteres hexadecimais"
 }
 ```
 
@@ -106,7 +105,7 @@ exemplos: **substitua** cada um. O CLI recusa os valores de exemplo do modelo (`
 | `rclone_remote` | Nome do remote criado no passo 3.2 | `rclone listremotes` |
 | `access_team_domain` | Domínio da equipe Zero Trust | Zero Trust → Settings → Custom Pages |
 | `access_aud` | Audience tag do aplicativo Access | Access → Applications → o app → Overview |
-| `worker_name` | Nome do Worker (opcional) | Livre (letras minúsculas, números e hífen) |
+| `worker_name` | Nome do Worker (opcional; sem a chave, usa `viagens-share`) | Livre (letras minúsculas, números e hífen) |
 
 O `implantar` renderiza o `deploy/share-worker/wrangler.toml` (ignorado pelo git) a partir desse
 arquivo: domínio personalizado (`custom_domain = true`, criado no deploy), `workers_dev = false` e
@@ -162,7 +161,7 @@ depois do próximo `publicar`.
 
 ## 7. Checklist manual
 
-`conferir` automatiza parte disto (cabeçalhos de segurança, `/robots.txt`, 404, `/p/` bloqueado sem
+`conferir` automatiza parte disto (cabeçalhos de segurança, `/share-config.js` em modo de compartilhamento, `/robots.txt`, 404, `/p/` bloqueado sem
 login, objetos abertos acessíveis e com Range). O restante é manual, num navegador:
 
 **Um `conferir` verde não prova que o Access funciona.** Sem o aplicativo Access o Worker responde 403 a tudo em `/p/`, e isso passa na verificação; só o teste manual de login (item 4 abaixo) detecta um Access ausente ou mal configurado.
@@ -191,7 +190,7 @@ gratuito para uso de poucos amigos.
 | 403 em tudo de `/p/`, mesmo logado | `aud` ou domínio da equipe errados no config | Corrigir `access_aud`/`access_team_domain` e rodar `implantar` |
 | `Configuração ... ainda tem o valor de exemplo` | Valor do modelo no `config.json` | Informar o valor real |
 | `rclone não encontrado` | rclone ausente | Instalar ou definir `RCLONE` |
-| `publicar` falha no meio | Rede ou credencial do R2 | Rodar `publicar` de novo (continua do que falta); conferir o remote com `rclone lsd <remote>:` |
+| `publicar` falha no meio | Rede ou credencial do R2 | Rodar `publicar` de novo (continua do que falta); conferir o remote com `rclone lsf <remote>:<bucket>` (o token restrito ao bucket não tem permissão para listar buckets, então `rclone lsd <remote>:` falha) |
 | Vídeo toca mas não avança | Requisições Range não chegam ao Worker | Rodar `conferir` (testa Range nos abertos); rodar `implantar` para garantir o Worker atual |
 | Login do amigo funciona mas depois de um tempo pede de novo | Sessão de 7 dias | Esperado |
 | Amigo logado recebe 403 durante uma falha da Cloudflare | O Worker não consegue renovar as chaves de verificação (JWKS) | Ele reaproveita as chaves guardadas por até 24 h; depois disso `/p/` fecha (fail closed) até a renovação voltar |

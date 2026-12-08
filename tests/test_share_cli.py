@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -68,6 +69,8 @@ class ShareCliTest(unittest.TestCase):
         self.root = base / 'repo'
         self.root.mkdir()
         self.pasta = base / 'share'
+        self._cwd_dir = base / 'cwd'
+        self._cwd_dir.mkdir()
         self.index = base / 'trips.json'
         trips = [
             make_trip(OLD_ID, date='2026-11-30'),
@@ -460,6 +463,24 @@ class ShareCliTest(unittest.TestCase):
         self.assertTrue(all(k.startswith('p/') for k in self.manifest()['published']))
         self.assertIn('removido(s)', out)
 
+    def test_publicar_with_relative_pasta_sends_absolute_source_paths(self):
+        self.prepare_share()
+        relative = os.path.relpath(str(self.pasta), str(self._cwd_dir))
+        previous = os.getcwd()
+        os.chdir(str(self._cwd_dir))
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            code = share.main(['publicar', '--sim', '--indice', str(self.index), '--pasta', relative],
+                              out=out, err=err, transcoder=fake_transcoder, runner=self.runner,
+                              ask=self.asker('s'))
+        finally:
+            os.chdir(previous)
+        self.assertEqual(code, 0, err.getvalue())
+        uploads = [cmd for cmd, _ in self.calls if cmd[1] == 'copyto']
+        self.assertTrue(uploads)
+        for cmd in uploads:
+            self.assertTrue(os.path.isabs(cmd[-2]), cmd)
+
     def test_publicar_failure_exits_2_and_keeps_progress(self):
         self.prepare_share()
         self.exit_code = 1
@@ -489,14 +510,15 @@ class ShareCliTest(unittest.TestCase):
             'strict-transport-security': 'max-age=1',
             'x-content-type-options': 'nosniff',
         }
-        login = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login'})
+        login = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login'}, b'')
         responses = {
-            base + '/': (200, headers),
-            base + '/robots.txt': (200, {}),
-            base + '/nao-existe': (404, {}),
-            base + '/p/index.json': (200, {}) if fail else login,
+            base + '/': (200, headers, b''),
+            base + '/share-config.js': (200, {}, b'window.SHARE_CONFIG = {"mode": "share"};'),
+            base + '/robots.txt': (200, {}, b''),
+            base + '/nao-existe': (404, {}, b''),
+            base + '/p/index.json': (200, {}, b'') if fail else login,
             base + '/p/entrar?volta=': login,
-            base + '/p/{}.json'.format(sid): (403, {}),
+            base + '/p/{}.json'.format(sid): (403, {}, b''),
         }
         return lambda url, hdrs: responses[url]
 
