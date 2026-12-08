@@ -1,0 +1,32 @@
+# Template only, with placeholders. Phase 4 renders the real `wrangler.toml` from the
+# local configuration (never committed: it is gitignored). Never put a real hostname,
+# account id, team domain or audience tag in this file.
+
+name = "viagens-share"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+# Only the custom domain below may reach the Worker.
+workers_dev = false
+preview_urls = false
+
+routes = [{ pattern = "viagens.example.com", custom_domain = true }]
+
+[assets]
+# The shell built by `python3 -m src.sharing.share visualizar` / the publish step.
+directory = "../../working_data/share/shell"
+binding = "ASSETS"
+# The Worker decides every response (headers, auth); assets are only read through the binding.
+run_worker_first = true
+# Serve /index.html as is, without redirecting it to / (the Worker asks ASSETS for it).
+html_handling = "none"
+
+[[r2_buckets]]
+binding = "BUCKET"
+# Generic placeholder: the real bucket name comes from the local configuration in Phase 4.
+bucket_name = "viagens-share"
+
+[vars]
+# Placeholders: while they stay invalid the Worker answers 403 on every /p/ route.
+ACCESS_TEAM_DOMAIN = "example.cloudflareaccess.com"
+ACCESS_AUD = "AUD_PLACEHOLDER"

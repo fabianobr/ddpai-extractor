@@ -7,7 +7,8 @@
 `src/sharing/` prepares trips for sharing (`python3 -m src.sharing.share`; open = anyone with the link,
 no login; private = only invited friends, after logging in; `visualizar` previews it locally).
 The browser dashboard is the static `web/index.html` (with `web/trip-model.js`, `web/video-sync.js`,
-`web/share-mode.js` and `web/share-config.js`). Put Python tests in `tests/`
+`web/share-mode.js` and `web/share-config.js`). `deploy/share-worker/` is the Cloudflare Worker for
+shared trips (plain ES modules; tests with `node --test deploy/share-worker/test/*.test.js`). Put Python tests in `tests/`
 using the `test_*.py` convention. Shell utilities live in `tools/`; `build.sh` and
 `run.sh` are the primary entry points. Keep personal camera inputs and generated
 media under ignored paths such as `working_data/`, `merged_videos/`, `data/`, and

@@ -27,3 +27,10 @@ backup/
 # Local run outputs and browser-tool artifacts (never commit)
 runs/
 .playwright-mcp/
+
+# Share Worker: the real wrangler config is rendered locally (never commit)
+deploy/share-worker/wrangler.toml
+deploy/share-worker/.wrangler/
+# wrangler reads secrets from these (never commit)
+deploy/share-worker/.dev.vars
+deploy/share-worker/.env*

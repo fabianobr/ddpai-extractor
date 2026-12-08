@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`#a-<id>` open entry, `#p-<id>` private index entry, lazy entry documents, login and "link indisponível"
   landings, owner titles, no local file names); `web/share-mode.js` holds the pure helpers and
   `python3 -m src.sharing.share visualizar [--porta N] [--sem-login]` previews the staging tree locally
+- **Share Worker (phase 3)**: `deploy/share-worker/` is the Cloudflare Worker that serves the share shell and
+  the R2 objects with the same routes as the preview: open entries at `/a/`, private ones at `/p/` only after
+  verifying the Cloudflare Access token (fail closed when the Access settings are missing or placeholders),
+  `/p/entrar` login landing, Range support, security headers and a CSP with inline script hashes; plain ES
+  modules with a Node test suite, a `wrangler.template.toml` with placeholders and `dev/local.mjs` to run the
+  real Worker locally (answers only loopback `Host` values); deploy comes in phase 4. The JWKS fetch has a 5 s
+  timeout (fails closed), a shell file missing from the assets binding is the uniform 404, and
+  `tests/test_share_twins.py` pins the Worker, the preview and `web/share-mode.js` to the same key patterns and
+  shell allowlist. Open objects are cached by browsers for up to 5 minutes, so withdrawing an open entry can
+  take up to 5 minutes to disappear for someone who already opened it
 - Trajectory GPS source: trips are built from `DCIM/205trajectory` (`src/extraction/trajectory.py`,
   `src/extraction/build_from_trajectory.py`), including trips whose video was already overwritten
 - `trip_import --fonte {auto,trajeto,gps}` (`auto` prefers `205trajectory`); disk detection accepts
