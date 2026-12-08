@@ -3,11 +3,22 @@
 import argparse
 import contextlib
 import json
+import os
+import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from src.sharing import preview
+from src.sharing.config import (
+    RENDERED_PATH,
+    TEMPLATE_PATH,
+    ConfigError,
+    load_config,
+    render_wrangler,
+)
 from src.sharing.manifest import (
     CAMERAS,
     ManifestError,
@@ -127,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help='porta do servidor local (padrão: {})'.format(DEFAULT_PREVIEW_PORT))
     p.add_argument('--sem-login', action='store_true',
                    help='simula um visitante sem login: o que é privado (/p/) responde 403')
+
+    p = command('implantar', 'monta o app (shell) e implanta o Worker na Cloudflare com o wrangler')
+    p.add_argument('--simular', action='store_true',
+                   help='só valida com wrangler deploy --dry-run')
     return parser
 
 
@@ -231,6 +246,48 @@ def cmd_visualizar(args, paths, out) -> int:
     return 0
 
 
+def wrangler_command() -> List[str]:
+    """The wrangler invocation: env WRANGLER, else wrangler on the PATH, else npx."""
+    env = os.environ.get('WRANGLER')
+    if env:
+        return shlex.split(env)
+    if shutil.which('wrangler'):
+        return ['wrangler']
+    return ['npx', '--yes', 'wrangler@4']
+
+
+def run_command(cmd: List[str], cwd: Path) -> int:
+    """Run cmd in cwd with inherited stdout/stderr and return its exit code."""
+    try:
+        return subprocess.call(cmd, cwd=str(cwd))
+    except OSError as exc:
+        raise CliError('Não foi possível executar {}: {}'.format(cmd[0], exc))
+
+
+def cmd_implantar(args, paths, out, runner) -> int:
+    try:
+        config = load_config(paths['config'])
+        build_shell(ROOT / 'web', paths['shell'])
+        assets_dir = os.path.relpath(str(paths['shell']), str(RENDERED_PATH.parent))
+        text = render_wrangler(TEMPLATE_PATH.read_text(encoding='utf-8'), config, assets_dir)
+    except ConfigError as exc:
+        raise CliError(str(exc))
+    RENDERED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    RENDERED_PATH.write_text(text, encoding='utf-8')
+    cmd = wrangler_command() + ['deploy', '--config', str(RENDERED_PATH)]
+    if args.simular:
+        cmd.append('--dry-run')
+    out.flush()
+    code = runner(cmd, RENDERED_PATH.parent)
+    if code != 0:
+        raise CliError('wrangler terminou com código {}.'.format(code))
+    if args.simular:
+        print('Simulação do wrangler concluída (nada foi implantado).', file=out)
+    else:
+        print('Worker implantado em https://{}/'.format(config['hostname']), file=out)
+    return 0
+
+
 def describe_os_error(exc: OSError) -> str:
     name = getattr(exc, 'filename', None)
     if isinstance(exc, FileNotFoundError) and name in ('ffmpeg', 'ffprobe'):
@@ -238,7 +295,8 @@ def describe_os_error(exc: OSError) -> str:
     return 'Erro de arquivo: {}'.format(exc)
 
 
-def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, transcoder=ensure_transcoded) -> int:
+def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, transcoder=ensure_transcoded,
+         runner: Callable[[List[str], Path], int] = run_command) -> int:
     parser = build_parser()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -248,7 +306,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         return code if isinstance(code, int) else (0 if code is None else 2)
     if args.comando is None:
         parser.print_usage(err)
-        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar)', file=err)
+        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar)', file=err)
         return 2
 
     pasta = Path(args.pasta) if args.pasta else ROOT / 'working_data' / 'share'
@@ -258,6 +316,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         'staging': pasta / 'staging',
         'cache': pasta / 'cache',
         'shell': pasta / 'shell',
+        'config': pasta / 'config.json',
     }
     try:
         if args.comando == 'listar':
@@ -270,6 +329,8 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
             return cmd_remover(args, paths, out)
         if args.comando == 'visualizar':
             return cmd_visualizar(args, paths, out)
+        if args.comando == 'implantar':
+            return cmd_implantar(args, paths, out, runner)
         return cmd_preparar(args, paths, out, transcoder)
     except (CliError, ManifestError, StagingError, TranscodeError) as exc:
         print('Erro: {}'.format(exc), file=err)

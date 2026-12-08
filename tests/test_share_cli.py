@@ -50,6 +50,16 @@ def missing_ffmpeg_transcoder(src, cache_dir):
     raise FileNotFoundError(2, 'No such file or directory', 'ffmpeg')
 
 
+VALID_CONFIG = {
+    'hostname': 'share.example.net',
+    'account_id': '0' * 32,
+    'bucket': 'trips-bucket',
+    'rclone_remote': 'r2share',
+    'access_team_domain': 'team.cloudflareaccess.com',
+    'access_aud': 'a' * 64,
+}
+
+
 class ShareCliTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -77,6 +87,16 @@ class ShareCliTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.manifest_path = self.pasta / 'manifest.json'
+        web = self.root / 'web'
+        web.mkdir()
+        for name in ('index.html', 'trip-model.js', 'video-sync.js', 'share-mode.js', 'favicon.ico', 'favicon.png'):
+            (web / name).write_text('x', encoding='utf-8')
+        self.rendered = self.root / 'deploy' / 'share-worker' / 'wrangler.toml'
+        patcher = mock.patch.object(share, 'RENDERED_PATH', self.rendered)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.calls = []
+        self.exit_code = 0
 
     def invoke(self, *args, **kwargs):
         out, err = io.StringIO(), io.StringIO()
@@ -307,6 +327,66 @@ class ShareCliTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         self.assertEqual(share.main([], out=out, err=err), 2)
         self.assertIn('visualizar', err.getvalue())
+
+    def runner(self, cmd, cwd):
+        self.calls.append((list(cmd), cwd))
+        return self.exit_code
+
+    def write_config(self):
+        self.pasta.mkdir(parents=True, exist_ok=True)
+        (self.pasta / 'config.json').write_text(json.dumps(VALID_CONFIG), encoding='utf-8')
+
+    def test_implantar_renders_and_deploys(self):
+        self.write_config()
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.pasta / 'shell' / 'index.html').is_file())
+        self.assertTrue((self.pasta / 'shell' / 'share-config.js').is_file())
+        text = self.rendered.read_text(encoding='utf-8')
+        self.assertIn('pattern = "share.example.net"', text)
+        self.assertEqual(self.calls, [(
+            share.wrangler_command() + ['deploy', '--config', str(self.rendered)],
+            self.root / 'deploy' / 'share-worker',
+        )])
+        self.assertIn('https://share.example.net/', out)
+
+    def test_implantar_simular_uses_dry_run(self):
+        self.write_config()
+        code, out, err = self.invoke('implantar', '--simular', runner=self.runner)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls[0][0][-4:], ['deploy', '--config', str(self.rendered), '--dry-run'])
+        self.assertIn('nada foi implantado', out)
+
+    def test_implantar_without_config_exits_2(self):
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+        self.assertEqual(self.calls, [])
+
+    def test_implantar_propagates_failure(self):
+        self.write_config()
+        self.exit_code = 1
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 2)
+        self.assertIn('wrangler', err)
+
+    def test_wrangler_command(self):
+        with mock.patch.dict(share.os.environ, {'WRANGLER': '/x/wrangler --flag'}):
+            self.assertEqual(share.wrangler_command(), ['/x/wrangler', '--flag'])
+        env = {k: v for k, v in share.os.environ.items() if k != 'WRANGLER'}
+        with mock.patch.dict(share.os.environ, env, clear=True):
+            with mock.patch.object(share.shutil, 'which', return_value='/bin/wrangler'):
+                self.assertEqual(share.wrangler_command(), ['wrangler'])
+            with mock.patch.object(share.shutil, 'which', return_value=None):
+                self.assertEqual(share.wrangler_command(), ['npx', '--yes', 'wrangler@4'])
+
+    def test_run_command_missing_binary_is_cli_error(self):
+        with self.assertRaises(share.CliError) as ctx:
+            share.run_command(['definitely-not-a-real-binary-xyz'], self.root)
+        self.assertIn('definitely-not-a-real-binary-xyz', str(ctx.exception))
+
+    def test_run_command_returns_exit_code(self):
+        self.assertEqual(share.run_command(['python3', '-c', 'import sys; sys.exit(3)'], self.root), 3)
 
 
 if __name__ == '__main__':
