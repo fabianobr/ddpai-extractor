@@ -467,7 +467,9 @@ class ShareCliTest(unittest.TestCase):
                                      ask=self.asker('s'))
         self.assertEqual(code, 2)
         self.assertIn('rode publicar de novo', err)
-        self.assertEqual(self.manifest()['published'], {})
+        published = self.manifest()['published']
+        self.assertEqual(len(published), 1)
+        self.assertEqual(list(published.values()), [''])
 
     def test_publicar_without_config_exits_2(self):
         self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)

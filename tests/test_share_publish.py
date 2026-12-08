@@ -4,6 +4,7 @@ import unittest.mock
 from src.sharing import publish
 from src.sharing.config import ROOT
 from src.sharing.publish import PublishError
+from src.sharing.stage import plan_publish
 
 SID = 'A' * 22
 OLD = 'B' * 22
@@ -85,7 +86,7 @@ class PublishTest(unittest.TestCase):
             [publish.rclone_command(), 'copyto', '--s3-no-check-bucket', desired[key]['path'],
              'r2share:trips-bucket/' + key], ROOT)])
         self.assertEqual(manifest['published'][key], desired[key]['digest'])
-        self.assertEqual(self.saves, 1)
+        self.assertEqual(self.saves, 2)
 
     def test_delete_command(self):
         key = 'a/{}.json'.format(OLD)
@@ -110,8 +111,8 @@ class PublishTest(unittest.TestCase):
         with self.assertRaises(PublishError):
             publish.publish([('upload', key)], desired_for(key), manifest, self.save, CONFIG,
                             FakeRunner(codes=[4]))
-        self.assertEqual(manifest['published'], {})
-        self.assertEqual(self.saves, 0)
+        self.assertEqual(manifest['published'], {key: ''})
+        self.assertEqual(self.saves, 1)
 
     def test_failure_stops_and_keeps_progress(self):
         keys = ['p/v/{}_front.mp4'.format(SID), 'p/{}.json'.format(SID), 'p/index.json']
@@ -121,9 +122,46 @@ class PublishTest(unittest.TestCase):
         with self.assertRaises(PublishError) as ctx:
             publish.publish([('upload', k) for k in keys], desired, manifest, self.save, CONFIG, runner)
         self.assertIn('p/index.json', str(ctx.exception))
-        self.assertEqual(manifest['published'], {keys[0]: 'd-' + keys[0], keys[1]: 'd-' + keys[1]})
-        self.assertEqual(self.saves, 2)
+        self.assertEqual(manifest['published'],
+                         {keys[0]: 'd-' + keys[0], keys[1]: 'd-' + keys[1], keys[2]: ''})
+        self.assertEqual(self.saves, 5)
         self.assertEqual(len(runner.calls), 3)
+
+    def test_upload_records_intent_before_running_rclone(self):
+        key = 'a/{}.json'.format(SID)
+        manifest = {'published': {}}
+        seen = []
+        saved = []
+
+        def save():
+            saved.append(dict(manifest['published']))
+
+        def runner(cmd, cwd):
+            seen.append(list(saved[-1].items()))
+            return 0
+
+        publish.publish([('upload', key)], desired_for(key), manifest, save, CONFIG, runner)
+        self.assertEqual(seen, [[(key, '')]])
+        self.assertEqual(saved, [{key: ''}, {key: 'd-' + key}])
+
+    def test_reupload_of_published_key_keeps_old_digest_until_success(self):
+        key = 'p/{}.json'.format(SID)
+        manifest = {'published': {key: 'old'}}
+        saved = []
+        publish.publish([('upload', key)], desired_for(key), manifest,
+                        lambda: saved.append(dict(manifest['published'])), CONFIG, FakeRunner())
+        self.assertEqual(saved, [{key: 'd-' + key}])
+
+    def test_failed_new_upload_is_deleted_after_removal(self):
+        key = 'a/{}.json'.format(OLD)
+        manifest = {'published': {}}
+        with self.assertRaises(PublishError):
+            publish.publish([('upload', key)], desired_for(key), manifest, self.save, CONFIG,
+                            FakeRunner(codes=[1]))
+        plan = plan_publish({}, manifest['published'])
+        self.assertEqual(plan['delete'], [key])
+        plan = plan_publish(desired_for(key), manifest['published'])
+        self.assertEqual(plan['upload'], [key])
 
     def test_rclone_not_found(self):
         key = 'p/{}.json'.format(SID)

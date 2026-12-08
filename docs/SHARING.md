@@ -126,8 +126,11 @@ python3 -m src.sharing.share conferir                  # testa o site publicado
 ```
 
 `publicar` faz tudo em ordem segura: remoções primeiro, depois vídeos, depois os JSON das entradas e,
-por último, `p/index.json`. Cada objeto enviado é registrado no manifesto (`published`); se a conexão
-cair, basta rodar `publicar` de novo e ele continua do que falta. Só chaves da lista permitida chegam
+por último, `p/index.json`. Cada objeto enviado é registrado no manifesto (`published`): antes de enviar um
+objeto novo, o manifesto anota que o envio começou (digest vazio) e, quando o rclone confirma, guarda
+o digest. Se a conexão cair ou o processo morrer no meio, basta rodar `publicar` de novo e ele
+continua do que falta; um objeto que chegou ao bucket sem confirmação continua conhecido e será
+reenviado ou, se a entrada tiver sido removida, apagado. Só chaves da lista permitida chegam
 ao rclone.
 
 ### 4.2 Dia a dia

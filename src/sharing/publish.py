@@ -1,8 +1,10 @@
 """Upload and delete objects in the R2 bucket with rclone, recording what was published per object.
 
-Only keys that match the object-key allowlist ever reach rclone. After every successful operation
-the manifest's ``published`` map ({key: digest}) is updated and saved, so an interrupted run can be
-resumed by running publish again.
+Only keys that match the object-key allowlist ever reach rclone. The manifest's ``published`` map
+({key: digest}) is saved after every operation, so an interrupted run can be resumed by running
+publish again. Before uploading a key that is not in the map yet, it is recorded with the empty
+digest ``''`` ("upload started, not confirmed"): if the process dies after rclone stored the object,
+the key is still known, so a later publish re-uploads it or, once the entry is removed, deletes it.
 """
 import os
 from typing import Any, Callable, Dict, List, Tuple
@@ -56,6 +58,9 @@ def publish(operations: List[Tuple[str, str]], desired: Dict[str, Dict[str, Any]
     done = {'uploaded': 0, 'deleted': 0}
     for action, key in operations:
         if action == 'upload':
+            if key not in published:
+                published[key] = ''
+                save()
             cmd = [rclone_command(), 'copyto', '--s3-no-check-bucket', desired[key]['path'],
                    remote_path(config, key)]
             verb, ok_codes = 'enviar', (0,)
