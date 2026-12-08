@@ -32,6 +32,8 @@ export function contentTypeFor(key) {
 
 // Returns a Response for the R2 object at `key`, or null when it does not exist.
 export async function objectResponse(bucket, key, request, cacheControl) {
+  // head + get per ranged request is deliberate: R2 class B reads are free up
+  // to 10 M/month and one shared trip view is a few hundred requests.
   const head = await bucket.head(key);
   if (!head) return null;
   const size = head.size;
@@ -41,7 +43,11 @@ export async function objectResponse(bucket, key, request, cacheControl) {
     ETag: head.httpEtag,
     'Cache-Control': cacheControl,
   };
-  const range = parseRange(request.headers.get('Range'), size);
+  // If-Range: only a strong ETag match keeps the partial response; a date or
+  // another ETag means the client's copy may be stale, so serve the whole object.
+  const ifRange = request.headers.get('If-Range');
+  const rangeHeader = ifRange !== null && ifRange !== head.httpEtag ? null : request.headers.get('Range');
+  const range = parseRange(rangeHeader, size);
   const isHead = request.method === 'HEAD';
 
   if (range === 'unsatisfiable') {

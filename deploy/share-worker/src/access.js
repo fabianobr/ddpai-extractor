@@ -13,6 +13,7 @@ const MAX_TOKEN_LENGTH = 16384;
 const CLOCK_SKEW_S = 30;
 const JWKS_TTL_MS = 60 * 60 * 1000;
 const JWKS_REFETCH_MIN_MS = 60 * 1000;
+const JWKS_STALE_MAX_MS = 24 * 60 * 60 * 1000;
 const JWKS_FETCH_TIMEOUT_MS = 5000;
 const VERIFY_ALG = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
 
@@ -80,9 +81,25 @@ function usableKey(jwk, kid) {
 }
 
 async function findKey(url, kid, now, fetchJwks) {
-  let state = cache;
-  if (!state || state.url !== url || now - state.fetchedAt > JWKS_TTL_MS) {
+  // Only keys cached for this same certs URL may be reused as stale.
+  const cached = cache && cache.url === url ? cache : null;
+  let state = cached;
+  if (!cached) {
     state = await loadJwks(url, now, fetchJwks);
+  } else if (now - cached.fetchedAt > JWKS_TTL_MS) {
+    // TTL expired. During an outage `attemptedAt` limits refetches to one per
+    // 60 s; the cached keys keep working for up to 24 h after the last success.
+    const usable = now - cached.fetchedAt <= JWKS_STALE_MAX_MS;
+    if (now - cached.attemptedAt < JWKS_REFETCH_MIN_MS) {
+      if (!usable) throw new JwksError('jwks too old');
+    } else {
+      cached.attemptedAt = now;
+      try {
+        state = await loadJwks(url, now, fetchJwks);
+      } catch (err) {
+        if (!usable) throw err;
+      }
+    }
   }
   let jwk = state.keys.find((k) => usableKey(k, kid));
   if (!jwk && now - state.attemptedAt >= JWKS_REFETCH_MIN_MS) {

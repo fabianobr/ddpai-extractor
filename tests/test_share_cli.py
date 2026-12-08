@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -50,6 +51,16 @@ def missing_ffmpeg_transcoder(src, cache_dir):
     raise FileNotFoundError(2, 'No such file or directory', 'ffmpeg')
 
 
+VALID_CONFIG = {
+    'hostname': 'share.example.net',
+    'account_id': '0' * 32,
+    'bucket': 'trips-bucket',
+    'rclone_remote': 'r2share',
+    'access_team_domain': 'team.cloudflareaccess.com',
+    'access_aud': 'a' * 64,
+}
+
+
 class ShareCliTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -58,6 +69,8 @@ class ShareCliTest(unittest.TestCase):
         self.root = base / 'repo'
         self.root.mkdir()
         self.pasta = base / 'share'
+        self._cwd_dir = base / 'cwd'
+        self._cwd_dir.mkdir()
         self.index = base / 'trips.json'
         trips = [
             make_trip(OLD_ID, date='2026-11-30'),
@@ -77,6 +90,16 @@ class ShareCliTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.manifest_path = self.pasta / 'manifest.json'
+        web = self.root / 'web'
+        web.mkdir()
+        for name in ('index.html', 'trip-model.js', 'video-sync.js', 'share-mode.js', 'favicon.ico', 'favicon.png'):
+            (web / name).write_text('x', encoding='utf-8')
+        self.rendered = self.root / 'deploy' / 'share-worker' / 'wrangler.toml'
+        patcher = mock.patch.object(share, 'RENDERED_PATH', self.rendered)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.calls = []
+        self.exit_code = 0
 
     def invoke(self, *args, **kwargs):
         out, err = io.StringIO(), io.StringIO()
@@ -307,6 +330,242 @@ class ShareCliTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         self.assertEqual(share.main([], out=out, err=err), 2)
         self.assertIn('visualizar', err.getvalue())
+
+    def runner(self, cmd, cwd):
+        self.calls.append((list(cmd), cwd))
+        return self.exit_code
+
+    def write_config(self):
+        self.pasta.mkdir(parents=True, exist_ok=True)
+        (self.pasta / 'config.json').write_text(json.dumps(VALID_CONFIG), encoding='utf-8')
+
+    def test_implantar_renders_and_deploys(self):
+        self.write_config()
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.pasta / 'shell' / 'index.html').is_file())
+        self.assertTrue((self.pasta / 'shell' / 'share-config.js').is_file())
+        text = self.rendered.read_text(encoding='utf-8')
+        self.assertIn('pattern = "share.example.net"', text)
+        self.assertEqual(self.calls, [(
+            share.wrangler_command() + ['deploy', '--config', str(self.rendered)],
+            self.root / 'deploy' / 'share-worker',
+        )])
+        self.assertIn('https://share.example.net/', out)
+
+    def test_implantar_simular_uses_dry_run(self):
+        self.write_config()
+        code, out, err = self.invoke('implantar', '--simular', runner=self.runner)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls[0][0][-4:], ['deploy', '--config', str(self.rendered), '--dry-run'])
+        self.assertIn('nada foi implantado', out)
+
+    def test_implantar_without_config_exits_2(self):
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+        self.assertEqual(self.calls, [])
+
+    def test_implantar_propagates_failure(self):
+        self.write_config()
+        self.exit_code = 1
+        code, out, err = self.invoke('implantar', runner=self.runner)
+        self.assertEqual(code, 2)
+        self.assertIn('wrangler', err)
+
+    def asker(self, answer):
+        self.questions = []
+
+        def ask(prompt):
+            self.questions.append(prompt)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return ask
+
+    def prepare_share(self):
+        self.write_config()
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        self.assertEqual(self.run_code('adicionar', OLD_ID, '--aberta'), 0)
+
+    def test_publicar_simular_does_nothing(self):
+        self.prepare_share()
+        before = self.manifest()
+        code, out, err = self.invoke('publicar', '--simular', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('Plano de publicação', out)
+        self.assertIn('Simulação: nada foi enviado.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.questions, [])
+        self.assertEqual(self.manifest(), before)
+
+    def test_publicar_asks_and_aborts_on_no(self):
+        self.prepare_share()
+        for answer in ('n', '', 'talvez', EOFError()):
+            code, out, err = self.invoke('publicar', transcoder=fake_transcoder,
+                                         runner=self.runner, ask=self.asker(answer))
+            self.assertEqual(code, 0, err)
+            self.assertIn('Nada foi publicado.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.manifest()['published'], {})
+        self.assertIn('trips-bucket', self.questions[0])
+
+    def test_publicar_accepts_yes_answers(self):
+        self.prepare_share()
+        code, out, err = self.invoke('publicar', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('  SIM '))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.calls)
+
+    def test_publicar_sim_skips_question_and_updates_manifest(self):
+        self.prepare_share()
+        ask = self.asker('n')
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=ask)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.questions, [])
+        published = self.manifest()['published']
+        self.assertTrue(published)
+        self.assertIn('p/index.json', published)
+        uploaded = {cmd[-1].split('trips-bucket/', 1)[1] for cmd, _ in self.calls}
+        self.assertEqual(uploaded, set(published))
+        for key, digest in published.items():
+            self.assertTrue(digest, key)
+        self.assertEqual(self.calls[-1][0][-1], 'r2share:trips-bucket/p/index.json')
+        self.assertIn('Enviado(s): {}'.format(len(published)), out)
+        self.assertIn('conferir', out)
+
+    def test_publicar_nothing_to_do(self):
+        self.prepare_share()
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        self.calls = []
+        code, out, err = self.invoke('publicar', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('Nada a publicar.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.questions, [])
+
+    def test_publicar_deletes_what_left_the_manifest(self):
+        self.prepare_share()
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        self.assertEqual(self.run_code('remover', OLD_ID), 0)
+        self.calls = []
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        verbs = [cmd[1] for cmd, _ in self.calls]
+        self.assertIn('delete', verbs)
+        self.assertEqual(verbs[-1], 'copyto')
+        self.assertTrue(all(k.startswith('p/') for k in self.manifest()['published']))
+        self.assertIn('removido(s)', out)
+
+    def test_publicar_with_relative_pasta_sends_absolute_source_paths(self):
+        self.prepare_share()
+        relative = os.path.relpath(str(self.pasta), str(self._cwd_dir))
+        previous = os.getcwd()
+        os.chdir(str(self._cwd_dir))
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            code = share.main(['publicar', '--sim', '--indice', str(self.index), '--pasta', relative],
+                              out=out, err=err, transcoder=fake_transcoder, runner=self.runner,
+                              ask=self.asker('s'))
+        finally:
+            os.chdir(previous)
+        self.assertEqual(code, 0, err.getvalue())
+        uploads = [cmd for cmd, _ in self.calls if cmd[1] == 'copyto']
+        self.assertTrue(uploads)
+        for cmd in uploads:
+            self.assertTrue(os.path.isabs(cmd[-2]), cmd)
+
+    def test_publicar_failure_exits_2_and_keeps_progress(self):
+        self.prepare_share()
+        self.exit_code = 1
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 2)
+        self.assertIn('rode publicar de novo', err)
+        published = self.manifest()['published']
+        self.assertEqual(len(published), 1)
+        self.assertEqual(list(published.values()), [''])
+
+    def test_publicar_without_config_exits_2(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('s'))
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.pasta / 'staging').exists())
+
+    def conferir_fetch(self, fail=False):
+        sid = json.loads(self.manifest_path.read_text(encoding='utf-8'))['entries'][0]['share_id']
+        base = 'https://share.example.net'
+        headers = {
+            'content-security-policy': "frame-ancestors 'none'",
+            'x-robots-tag': 'noindex',
+            'strict-transport-security': 'max-age=1',
+            'x-content-type-options': 'nosniff',
+        }
+        login = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login'}, b'')
+        responses = {
+            base + '/': (200, headers, b''),
+            base + '/share-config.js': (200, {}, b'window.SHARE_CONFIG = {"mode": "share"};'),
+            base + '/robots.txt': (200, {}, b''),
+            base + '/nao-existe': (404, {}, b''),
+            base + '/p/index.json': (200, {}, b'') if fail else login,
+            base + '/p/entrar?volta=': login,
+            base + '/p/{}.json'.format(sid): login,
+        }
+        return lambda url, hdrs: responses[url]
+
+    def test_conferir_exit_codes(self):
+        self.write_config()
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        sid = self.manifest()['entries'][0]['share_id']
+        data = self.manifest()
+        data['published'] = {'p/{}.json'.format(sid): 'digest', 'p/index.json': 'digest2'}
+        share.save_manifest(self.manifest_path, data)
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch())
+        self.assertEqual(code, 0, err)
+        self.assertIn('OK ', out)
+        self.assertNotIn('FALHOU', out)
+        self.assertIn('Tudo certo.', out)
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch(fail=True))
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.startswith('FALHOU') for line in out.splitlines()), out)
+        self.assertIn('1 verificação(ões) falharam.', out)
+
+    def test_conferir_without_config_exits_2(self):
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch)
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+
+    def test_no_command_message_lists_conferir(self):
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(share.main([], out=out, err=err), 2)
+        self.assertIn('conferir', err.getvalue())
+
+    def test_wrangler_command(self):
+        with mock.patch.dict(share.os.environ, {'WRANGLER': '/x/wrangler --flag'}):
+            self.assertEqual(share.wrangler_command(), ['/x/wrangler', '--flag'])
+        env = {k: v for k, v in share.os.environ.items() if k != 'WRANGLER'}
+        with mock.patch.dict(share.os.environ, env, clear=True):
+            with mock.patch.object(share.shutil, 'which', return_value='/bin/wrangler'):
+                self.assertEqual(share.wrangler_command(), ['wrangler'])
+            with mock.patch.object(share.shutil, 'which', return_value=None):
+                self.assertEqual(share.wrangler_command(), ['npx', '--yes', 'wrangler@4'])
+
+    def test_run_command_missing_binary_is_cli_error(self):
+        with self.assertRaises(share.CliError) as ctx:
+            share.run_command(['definitely-not-a-real-binary-xyz'], self.root)
+        self.assertIn('definitely-not-a-real-binary-xyz', str(ctx.exception))
+
+    def test_run_command_returns_exit_code(self):
+        self.assertEqual(share.run_command(['python3', '-c', 'import sys; sys.exit(3)'], self.root), 3)
 
 
 if __name__ == '__main__':

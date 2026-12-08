@@ -4,8 +4,10 @@
 
 `src/extraction/` contains NMEA/GPS parsing, trip grouping, and database builders;
 `src/video/` and `src/processing/` hold video merge and trip-processing helpers;
-`src/sharing/` prepares trips for sharing (`python3 -m src.sharing.share`; open = anyone with the link,
-no login; private = only invited friends, after logging in; `visualizar` previews it locally).
+`src/sharing/` shares trips (`python3 -m src.sharing.share`; open = anyone with the link,
+no login; private = only invited friends, after logging in; `visualizar` previews it locally,
+`implantar` deploys the Worker, `publicar` uploads to R2, `conferir` checks the live site; runbook in
+`docs/SHARING.md`; never commit real hostnames, account ids, aud tags, buckets or e-mails).
 The browser dashboard is the static `web/index.html` (with `web/trip-model.js`, `web/video-sync.js`,
 `web/share-mode.js` and `web/share-config.js`). `deploy/share-worker/` is the Cloudflare Worker for
 shared trips (plain ES modules; tests with `node --test deploy/share-worker/test/*.test.js`). Put Python tests in `tests/`

@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/test_share_twins.py` pins the Worker, the preview and `web/share-mode.js` to the same key patterns and
   shell allowlist. Open objects are cached by browsers for up to 5 minutes, so withdrawing an open entry can
   take up to 5 minutes to disappear for someone who already opened it
+- **Share publishing (phase 4)**: `python3 -m src.sharing.share implantar [--simular]` builds the shell, renders the
+  gitignored `deploy/share-worker/wrangler.toml` from `working_data/share/config.json` (validated by
+  `src/sharing/config.py`, placeholders rejected) and deploys the Worker with `wrangler`; `publicar [--simular] [--sim]`
+  uploads what changed to R2 with rclone (deletes first, videos, entry documents, `p/index.json` last; the manifest
+  records each published object so an interrupted run resumes) and `conferir` checks the live site (security headers,
+  `/p/` blocked without login, open objects reachable with Range). The Worker now honours `If-Range` and reuses the
+  cached Access keys for up to 24 h when the certs refresh fails. Setup (R2, rclone remote, Access) and day-to-day
+  use are in `docs/SHARING.md`
 - Trajectory GPS source: trips are built from `DCIM/205trajectory` (`src/extraction/trajectory.py`,
   `src/extraction/build_from_trajectory.py`), including trips whose video was already overwritten
 - `trip_import --fonte {auto,trajeto,gps}` (`auto` prefers `205trajectory`); disk detection accepts
