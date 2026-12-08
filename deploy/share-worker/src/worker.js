@@ -4,7 +4,8 @@
 // new URL(request.url) with no percent-decoding, so an encoded character can
 // never match the allowlist. Workers/web globals only (no Node APIs).
 //
-//   /a/<key>   open objects, no auth
+//   /a/<key>   open objects, no auth; 410 once the entry's `expires-at` metadata
+//              (on a/<sid>.json, also governing its videos) has passed or is malformed
 //   /p/<key>   private objects, only after verifyAccess (fails closed)
 //   /p/entrar  login landing, 302 back to the app after verifyAccess
 //
@@ -23,9 +24,12 @@ const SHELL_PATHS = new Set([
 ]);
 
 const CACHE_SHELL = 'no-cache';
-const CACHE_OPEN = 'public, max-age=300';
+const OPEN_MAX_AGE_S = 300;
 const CACHE_PRIVATE = 'private, no-store';
 const CACHE_NONE = 'no-store';
+
+// Same shape the publisher writes (YYYY-MM-DDTHH:MM:SSZ, UTC); anything else fails closed.
+const EXPIRES_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 const TEXT_HEADERS = { 'Content-Type': 'text/plain; charset=utf-8' };
 
@@ -58,6 +62,17 @@ function text(status, body, request, headers = {}) {
     status,
     headers: { ...TEXT_HEADERS, ...headers },
   });
+}
+
+// Seconds an open entry stays valid: Infinity without expiry metadata, <= 0
+// when expired or when the value is malformed.
+function secondsLeft(customMetadata) {
+  const raw = customMetadata?.['expires-at'];
+  if (raw === undefined) return Infinity;
+  if (!EXPIRES_AT_RE.test(raw)) return 0;
+  const expiresMs = Date.parse(raw);
+  if (Number.isNaN(expiresMs)) return 0;
+  return Math.floor((expiresMs - Date.now()) / 1000);
 }
 
 async function route(request, env, pathname) {
@@ -97,9 +112,24 @@ async function route(request, env, pathname) {
   if (pathname.startsWith('/a/')) {
     const key = pathname.slice(1);
     if (!KEY_RE.test(key)) return notFound();
-    const response = await objectResponse(env.BUCKET, key, request, CACHE_OPEN);
+
+    // The entry document carries the expiry for itself and for its videos
+    // (a/v/<sid>_front|rear.mp4 share the sid and carry no metadata).
+    const sid = key.startsWith('a/v/') ? key.slice(4, 26) : key.slice(2, 24);
+    const entry = await env.BUCKET.head(`a/${sid}.json`);
+    if (!entry) return notFound();
+    const left = secondsLeft(entry.customMetadata);
+    if (left <= 0) {
+      return {
+        response: text(410, 'Este link expirou.', request),
+        cacheControl: CACHE_NONE,
+      };
+    }
+
+    const cacheOpen = `public, max-age=${Math.min(OPEN_MAX_AGE_S, left)}`;
+    const response = await objectResponse(env.BUCKET, key, request, cacheOpen);
     if (!response) return notFound();
-    return { response, cacheControl: response.status === 416 ? CACHE_NONE : CACHE_OPEN };
+    return { response, cacheControl: response.status === 416 ? CACHE_NONE : cacheOpen };
   }
 
   if (isPrivate) {

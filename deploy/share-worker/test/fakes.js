@@ -1,8 +1,10 @@
 // Test doubles for the R2 bucket and the ASSETS binding.
 
 export class FakeBucket {
-  constructor(objects) {
+  // metadata: optional { key: { name: value } } returned as customMetadata by head().
+  constructor(objects, metadata = {}) {
     this.objects = objects;
+    this.metadata = metadata;
     this.calls = [];
   }
 
@@ -10,7 +12,7 @@ export class FakeBucket {
     this.calls.push(['head', key]);
     const data = this.objects[key];
     if (!data) return null;
-    return { size: data.byteLength, httpEtag: `"etag-${key}"` };
+    return { size: data.byteLength, httpEtag: `"etag-${key}"`, customMetadata: this.metadata[key] ?? {} };
   }
 
   async get(key, opts = {}) {

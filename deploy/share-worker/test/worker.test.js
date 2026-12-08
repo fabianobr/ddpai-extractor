@@ -190,6 +190,123 @@ test('an unsatisfiable Range on an open object is 416 with no-store', async () =
   assert.equal(res.headers.get('Cache-Control'), 'no-store');
 });
 
+function setExpiry(env, value) {
+  env.BUCKET.metadata[`a/${SID}.json`] = { 'expires-at': value };
+}
+
+function isoIn(seconds) {
+  return new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+const OPEN_TARGETS = [
+  ['json', `/a/${SID}.json`],
+  ['video', `/a/v/${SID}_front.mp4`],
+];
+
+test('open objects without expires-at metadata are served with the usual cache', async () => {
+  for (const [kind, path] of OPEN_TARGETS) {
+    for (const method of ['GET', 'HEAD']) {
+      const res = await call(path, { method });
+      assert.equal(res.status, 200, `${kind} ${method}`);
+      assert.equal(res.headers.get('Cache-Control'), 'public, max-age=300', `${kind} ${method}`);
+    }
+  }
+});
+
+test('a future expires-at caps the cache at the seconds left', async () => {
+  for (const [kind, path] of OPEN_TARGETS) {
+    for (const method of ['GET', 'HEAD']) {
+      const env = makeEnv();
+      setExpiry(env, isoIn(100));
+      const res = await call(path, { env, method });
+      assert.equal(res.status, 200, `${kind} ${method}`);
+      const match = /^public, max-age=(\d+)$/.exec(res.headers.get('Cache-Control'));
+      assert.ok(match, `${kind} ${method}: ${res.headers.get('Cache-Control')}`);
+      assert.ok(Number(match[1]) >= 98 && Number(match[1]) <= 100, `${kind} ${method}: ${match[1]}`);
+    }
+  }
+});
+
+test('a far-future expires-at never raises the cache above 300 s', async () => {
+  const env = makeEnv();
+  setExpiry(env, isoIn(86400));
+  const res = await call(`/a/${SID}.json`, { env });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'public, max-age=300');
+});
+
+test('Range on a video before expiry is 206 with the capped cache', async () => {
+  const env = makeEnv();
+  setExpiry(env, isoIn(100));
+  const res = await call(`/a/v/${SID}_front.mp4`, { env, headers: { Range: 'bytes=10-19' } });
+  assert.equal(res.status, 206);
+  assert.match(res.headers.get('Cache-Control'), /^public, max-age=(9[89]|100)$/);
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), mp4.slice(10, 20));
+});
+
+test('an expired link answers 410 for json and video, GET and HEAD, with or without Range', async () => {
+  for (const when of [isoIn(-100), isoIn(-1), '2020-01-01T00:00:00Z']) {
+    for (const [kind, path] of OPEN_TARGETS) {
+      for (const method of ['GET', 'HEAD']) {
+        for (const headers of [{}, { Range: 'bytes=0-9' }]) {
+          const env = makeEnv();
+          setExpiry(env, when);
+          const res = await call(path, { env, method, headers });
+          const label = `${when} ${kind} ${method} ${JSON.stringify(headers)}`;
+          assert.equal(res.status, 410, label);
+          assert.equal(await res.text(), method === 'HEAD' ? '' : 'Este link expirou.', label);
+          assert.equal(res.headers.get('Cache-Control'), 'no-store', label);
+          assert.equal(res.headers.get('Content-Type'), 'text/plain; charset=utf-8', label);
+        }
+      }
+    }
+  }
+});
+
+test('expires-at equal to now is already expired', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-09T10:00:00Z') });
+  const env = makeEnv();
+  setExpiry(env, '2026-12-09T10:00:00Z');
+  const res = await call(`/a/${SID}.json`, { env });
+  assert.equal(res.status, 410);
+  setExpiry(env, '2026-12-09T10:00:01Z');
+  const ok = await call(`/a/${SID}.json`, { env });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('Cache-Control'), 'public, max-age=1');
+});
+
+test('a malformed expires-at fails closed with 410', async () => {
+  for (const bad of ['2026-12-09', 'amanhã', '', '2026-12-09T10:00:00', '2099-12-09T10:00:00+00:00',
+    '2099-12-09T10:00:00.000Z', '2099-13-45T10:00:00Z', ' 2099-12-09T10:00:00Z']) {
+    for (const [kind, path] of OPEN_TARGETS) {
+      const env = makeEnv();
+      setExpiry(env, bad);
+      const res = await call(path, { env });
+      assert.equal(res.status, 410, `${JSON.stringify(bad)} ${kind}`);
+      assert.equal(await res.text(), 'Este link expirou.');
+      assert.equal(res.headers.get('Cache-Control'), 'no-store');
+    }
+  }
+});
+
+test('a video whose entry document is missing is 404', async () => {
+  const env = makeEnv();
+  delete env.BUCKET.objects[`a/${SID}.json`];
+  for (const method of ['GET', 'HEAD']) {
+    const res = await call(`/a/v/${SID}_front.mp4`, { env, method });
+    assert.equal(res.status, 404, method);
+    assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  }
+});
+
+test('private objects ignore expires-at metadata', async () => {
+  const env = makeEnv();
+  env.BUCKET.metadata[`p/${SID2}.json`] = { 'expires-at': '2020-01-01T00:00:00Z' };
+  const res = await call(`/p/${SID2}.json`, { env, jwt: await token() });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
+});
+
 test('other methods are 405 with Allow', async () => {
   for (const method of ['POST', 'PUT', 'DELETE']) {
     const res = await call('/', { method });

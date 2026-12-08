@@ -51,6 +51,13 @@ gêmeos por `tests/test_share_twins.py`.
 Objetos abertos (`/a/...`) ficam em cache nos navegadores por até 5 minutos (`public, max-age=300`).
 Retirar uma entrada aberta pode levar até 5 minutos para sumir para quem já a abriu.
 
+Expiração: o documento da entrada aberta (`a/<sid>.json`) pode ter o metadado R2 `expires-at`
+(`AAAA-MM-DDTHH:MM:SSZ`, UTC). Em toda requisição a `/a/...` (documento ou vídeo, GET ou HEAD) o Worker
+consulta esse metadado: sem ele, serve como antes; com data futura, serve com `max-age` limitado ao
+tempo restante (no máximo 300 s); com data passada, igual ao instante atual ou malformada, responde
+410 `Este link expirou.` com `Cache-Control: no-store`. Vídeo sem o documento da entrada: 404. As rotas
+`/p/...` não são afetadas.
+
 ## Deploy
 
 O deploy é feito por `python3 -m src.sharing.share implantar` (monta o shell, renderiza o
