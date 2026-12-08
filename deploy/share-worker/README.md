@@ -46,7 +46,8 @@ O Worker e a prévia (`visualizar`) têm as mesmas rotas e os mesmos códigos de
 propósito em quatro pontos: `Cache-Control` (a prévia usa `no-store` em tudo), `/robots.txt` (só o
 Worker), 405 no Worker contra 501 na prévia para métodos não permitidos, e percent-decoding (o Worker
 nunca decodifica o caminho). Os padrões `KEY_RE`/`VOLTA_RE` e a lista do shell são fixados como
-gêmeos por `tests/test_share_twins.py`.
+gêmeos por `tests/test_share_twins.py`. A validade das entradas abertas é outra diferença intencional:
+só o Worker aplica o prazo (410); a prévia ignora a expiração.
 
 Objetos abertos (`/a/...`) ficam em cache nos navegadores por até 5 minutos (`public, max-age=300`).
 Retirar uma entrada aberta pode levar até 5 minutos para sumir para quem já a abriu.
