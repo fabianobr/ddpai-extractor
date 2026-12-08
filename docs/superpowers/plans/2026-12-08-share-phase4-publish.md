@@ -253,7 +253,7 @@
   8. Checklist manual (spec "Testing"): anônimo recebe login/403 em `/p/index.json`, `/p/<sid>.json`, vídeo `/p/v/…`; `*.workers.dev` inacessível; link aberto toca e avança; amigo removido é recusado após a sessão; entrada retirada dá 404; cabeçalhos presentes (`conferir`); Safari/iPhone e Firefox tocam o vídeo.
   9. Custos (R2 10 GB grátis, depois ~US$ 0,015/GB-mês; Access até 50 usuários grátis) e problemas comuns (`conferir` FALHOU em `/p/` → aplicativo Access ausente; 403 em tudo de `/p/` mesmo logado → `aud`/equipe errados no config; vídeo não avança → Range).
 - [ ] **Step 2: Update the other docs** listed above; no real values anywhere.
-- [ ] **Step 3: Verify**: `python3 -m unittest discover -s tests` OK and `git grep -n -i -E "freitas|cloudflareaccess\.com" -- . ':!*.test.js'` shows only placeholder domains (`example.cloudflareaccess.com`, test fakes).
+- [ ] **Step 3: Verify**: `python3 -m unittest discover -s tests` OK and a `git grep` for the owner's real hostname, account id, team domain and `aud` (taken from the local, gitignored config) finds nothing, and every `cloudflareaccess.com` hit is a placeholder or a test fake.
 - [ ] **Step 4: Commit** `git commit -m "docs: share publishing runbook"`
 
 ---
