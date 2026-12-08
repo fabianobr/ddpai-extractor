@@ -29,6 +29,7 @@ from src.sharing.manifest import (
     save_manifest,
     update_entry,
 )
+from src.sharing.publish import PublishError, order_operations, publish
 from src.sharing.shell import build_shell
 from src.sharing.stage import StagingError, build_staging, format_plan, plan_publish, resolve_entries
 from src.sharing.transcode import TranscodeError, ensure_transcoded
@@ -142,6 +143,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = command('implantar', 'monta o app (shell) e implanta o Worker na Cloudflare com o wrangler')
     p.add_argument('--simular', action='store_true',
                    help='só valida com wrangler deploy --dry-run')
+
+    p = command('publicar', 'envia ao R2 o que mudou desde a última publicação e remove o que saiu')
+    p.add_argument('--simular', action='store_true', help='só mostra o plano; não envia nada')
+    p.add_argument('--sim', action='store_true', help='não pergunta antes de publicar')
     return parser
 
 
@@ -288,6 +293,47 @@ def cmd_implantar(args, paths, out, runner) -> int:
     return 0
 
 
+YES_ANSWERS = ('s', 'sim', 'y', 'yes')
+
+
+def cmd_publicar(args, paths, out, transcoder, runner, ask) -> int:
+    try:
+        config = load_config(paths['config'])
+    except ConfigError as exc:
+        raise CliError(str(exc))
+    trips = load_trips(paths['indice'])
+    manifest = load_manifest(paths['manifest'])
+    pairs = resolve_entries(manifest, trips)
+    desired = build_staging(pairs, ROOT, paths['staging'], paths['cache'], transcoder=transcoder)
+    plan = plan_publish(desired, manifest.get('published', {}))
+    print(format_plan(plan, desired), file=out)
+    if args.simular:
+        print('Simulação: nada foi enviado.', file=out)
+        return 0
+    if not plan['upload'] and not plan['delete']:
+        print('Nada a publicar.', file=out)
+        return 0
+    if not args.sim:
+        out.flush()
+        try:
+            answer = ask('Publicar no bucket {}? [s/N] '.format(config['bucket']))
+        except EOFError:
+            answer = ''
+        if answer.strip().lower() not in YES_ANSWERS:
+            print('Nada foi publicado.', file=out)
+            return 0
+    try:
+        operations = order_operations(plan)
+        out.flush()
+        done = publish(operations, desired, manifest, lambda: save_manifest(paths['manifest'], manifest),
+                       config, runner)
+    except PublishError as exc:
+        raise CliError(str(exc))
+    print('Enviado(s): {}; removido(s): {}.'.format(done['uploaded'], done['deleted']), file=out)
+    print('Confira o site com: python3 -m src.sharing.share conferir', file=out)
+    return 0
+
+
 def describe_os_error(exc: OSError) -> str:
     name = getattr(exc, 'filename', None)
     if isinstance(exc, FileNotFoundError) and name in ('ffmpeg', 'ffprobe'):
@@ -296,7 +342,7 @@ def describe_os_error(exc: OSError) -> str:
 
 
 def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, transcoder=ensure_transcoded,
-         runner: Callable[[List[str], Path], int] = run_command) -> int:
+         runner: Callable[[List[str], Path], int] = run_command, ask=input) -> int:
     parser = build_parser()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -306,7 +352,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         return code if isinstance(code, int) else (0 if code is None else 2)
     if args.comando is None:
         parser.print_usage(err)
-        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar)', file=err)
+        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar, publicar)', file=err)
         return 2
 
     pasta = Path(args.pasta) if args.pasta else ROOT / 'working_data' / 'share'
@@ -331,6 +377,8 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
             return cmd_visualizar(args, paths, out)
         if args.comando == 'implantar':
             return cmd_implantar(args, paths, out, runner)
+        if args.comando == 'publicar':
+            return cmd_publicar(args, paths, out, transcoder, runner, ask)
         return cmd_preparar(args, paths, out, transcoder)
     except (CliError, ManifestError, StagingError, TranscodeError) as exc:
         print('Erro: {}'.format(exc), file=err)

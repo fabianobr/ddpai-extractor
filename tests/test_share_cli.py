@@ -370,6 +370,114 @@ class ShareCliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('wrangler', err)
 
+    def asker(self, answer):
+        self.questions = []
+
+        def ask(prompt):
+            self.questions.append(prompt)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return ask
+
+    def prepare_share(self):
+        self.write_config()
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        self.assertEqual(self.run_code('adicionar', OLD_ID, '--aberta'), 0)
+
+    def test_publicar_simular_does_nothing(self):
+        self.prepare_share()
+        before = self.manifest()
+        code, out, err = self.invoke('publicar', '--simular', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('Plano de publicação', out)
+        self.assertIn('Simulação: nada foi enviado.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.questions, [])
+        self.assertEqual(self.manifest(), before)
+
+    def test_publicar_asks_and_aborts_on_no(self):
+        self.prepare_share()
+        for answer in ('n', '', 'talvez', EOFError()):
+            code, out, err = self.invoke('publicar', transcoder=fake_transcoder,
+                                         runner=self.runner, ask=self.asker(answer))
+            self.assertEqual(code, 0, err)
+            self.assertIn('Nada foi publicado.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.manifest()['published'], {})
+        self.assertIn('trips-bucket', self.questions[0])
+
+    def test_publicar_accepts_yes_answers(self):
+        self.prepare_share()
+        code, out, err = self.invoke('publicar', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('  SIM '))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.calls)
+
+    def test_publicar_sim_skips_question_and_updates_manifest(self):
+        self.prepare_share()
+        ask = self.asker('n')
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=ask)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.questions, [])
+        published = self.manifest()['published']
+        self.assertTrue(published)
+        self.assertIn('p/index.json', published)
+        uploaded = {cmd[-1].split('trips-bucket/', 1)[1] for cmd, _ in self.calls}
+        self.assertEqual(uploaded, set(published))
+        for key, digest in published.items():
+            self.assertTrue(digest, key)
+        self.assertEqual(self.calls[-1][0][-1], 'r2share:trips-bucket/p/index.json')
+        self.assertIn('Enviado(s): {}'.format(len(published)), out)
+        self.assertIn('conferir', out)
+
+    def test_publicar_nothing_to_do(self):
+        self.prepare_share()
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        self.calls = []
+        code, out, err = self.invoke('publicar', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('Nada a publicar.', out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.questions, [])
+
+    def test_publicar_deletes_what_left_the_manifest(self):
+        self.prepare_share()
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        self.assertEqual(self.run_code('remover', OLD_ID), 0)
+        self.calls = []
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        verbs = [cmd[1] for cmd, _ in self.calls]
+        self.assertIn('deletefile', verbs)
+        self.assertEqual(verbs[-1], 'copyto')
+        self.assertTrue(all(k.startswith('p/') for k in self.manifest()['published']))
+        self.assertIn('removido(s)', out)
+
+    def test_publicar_failure_exits_2_and_keeps_progress(self):
+        self.prepare_share()
+        self.exit_code = 1
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 2)
+        self.assertIn('rode publicar de novo', err)
+        self.assertEqual(self.manifest()['published'], {})
+
+    def test_publicar_without_config_exits_2(self):
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder,
+                                     runner=self.runner, ask=self.asker('s'))
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.pasta / 'staging').exists())
+
     def test_wrangler_command(self):
         with mock.patch.dict(share.os.environ, {'WRANGLER': '/x/wrangler --flag'}):
             self.assertEqual(share.wrangler_command(), ['/x/wrangler', '--flag'])
