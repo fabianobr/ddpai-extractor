@@ -663,6 +663,55 @@ class ShareCliTest(unittest.TestCase):
             self.assertIn('A validade só vale para entradas abertas', err)
         self.assertNotIn('expires_at', self.entry())
 
+    def test_alter_new_link_rotates_the_share_id_and_keeps_the_rest(self):
+        self.write_config()
+        for visibility in ('--aberta', '--privada'):
+            if self.manifest_path.exists():
+                self.manifest_path.unlink()
+            self.run_code('adicionar', TRIP_ID, visibility, '--cameras', 'dianteira', '--titulo', 'Passeio')
+            before = dict(self.entry())
+            code, out, err = self.invoke('alterar', TRIP_ID, '--novo-link')
+            self.assertEqual(code, 0, err)
+            after = self.entry()
+            self.assertNotEqual(after['share_id'], before['share_id'])
+            for field in ('visibility', 'cameras', 'title', 'expires_at'):
+                self.assertEqual(after.get(field), before.get(field), field)
+            self.assertIn('O link antigo deixa de funcionar.', out)
+            self.assertIn('Novo código do link: ' + after['share_id'], out)
+            self.assertIn('Link: https://share.example.net/#', out)
+            self.assertIn(after['share_id'], out)
+
+    def test_alter_new_link_then_publicar_swaps_the_objects(self):
+        self.write_config()
+        self.run_code('adicionar', TRIP_ID, '--aberta', '--valido', 'sempre')
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        old = self.entry()['share_id']
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--novo-link'), 0)
+        new = self.entry()['share_id']
+        self.calls = []
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertEqual(code, 0, err)
+        deleted = {cmd[-1].split('trips-bucket/', 1)[1] for cmd, _ in self.calls if cmd[1] == 'delete'}
+        uploaded = {cmd[-1].split('trips-bucket/', 1)[1] for cmd, _ in self.calls if cmd[1] == 'copyto'}
+        self.assertEqual(deleted, {'a/{}.json'.format(old), 'a/v/{}_front.mp4'.format(old),
+                                   'a/v/{}_rear.mp4'.format(old)})
+        self.assertTrue({'a/{}.json'.format(new), 'a/v/{}_front.mp4'.format(new),
+                         'a/v/{}_rear.mp4'.format(new)} <= uploaded)
+
+    def test_alter_new_link_counts_as_something_to_change(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        code, out, err = self.invoke('alterar', TRIP_ID)
+        self.assertEqual(code, 2)
+        self.assertIn('--novo-link', err)
+
+    def test_add_validity_empty_string_is_an_error(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--aberta', '--valido', '')
+        self.assertEqual(code, 2)
+        self.assertIn('Validade inválida', err)
+        self.assertFalse(self.manifest_path.exists())
+
     def test_alter_nothing_message_mentions_validity(self):
         self.run_code('adicionar', TRIP_ID, '--aberta')
         code, out, err = self.invoke('alterar', TRIP_ID)
@@ -773,6 +822,35 @@ class ShareCliTest(unittest.TestCase):
         code, out, err = self.invoke('conferir', fetch=fetch)
         self.assertEqual(code, 1)
         self.assertIn('a/{}.json (aberto) acessível'.format(sid), out)
+
+    def test_conferir_checks_the_expiry_header_of_open_documents(self):
+        sids = self.expired_share()
+        base = 'https://share.example.net'
+        inner = self.conferir_fetch_all()
+        doc = '/a/{}.json'.format(sids[TRIP_ID])
+        stamp = self.entry()['expires_at']
+
+        def make(header_for_trip, header_for_old=None):
+            def fetch(url, headers):
+                status, hdrs, body = inner(url, headers)
+                if url == base + doc and header_for_trip is not None:
+                    hdrs = dict(hdrs, **{'X-Link-Expires-At': header_for_trip})  # case-insensitive lookup
+                if url == base + '/a/{}.json'.format(sids[OLD_ID]) and header_for_old is not None:
+                    hdrs = dict(hdrs, **{'x-link-expires-at': header_for_old})
+                return status, hdrs, body
+            return fetch
+
+        code, out, err = self.invoke('conferir', fetch=make(stamp))
+        self.assertEqual(code, 0, out + err)
+        code, out, err = self.invoke('conferir', fetch=make(None))
+        self.assertEqual(code, 1)
+        self.assertIn('validade no site difere do manifesto (site: ausente, manifesto: {})'.format(stamp), out)
+        code, out, err = self.invoke('conferir', fetch=make('2030-01-01T00:00:00Z'))
+        self.assertEqual(code, 1)
+        self.assertIn('site: 2030-01-01T00:00:00Z', out)
+        code, out, err = self.invoke('conferir', fetch=make(stamp, header_for_old=stamp))
+        self.assertEqual(code, 1)
+        self.assertIn('manifesto: sem prazo', out)
 
     def conferir_fetch_all(self):
         base = 'https://share.example.net'

@@ -137,9 +137,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('id', metavar='ID')
     add_entry_options(p, required_visibility=True)
 
-    p = command('alterar', 'altera visibilidade, câmeras ou título de uma entrada')
+    p = command('alterar', 'altera visibilidade, câmeras, título, validade ou o link de uma entrada')
     p.add_argument('id', metavar='ID')
     add_entry_options(p, required_visibility=False)
+    p.add_argument('--novo-link', action='store_true',
+                   help='emite um link novo (o antigo deixa de funcionar depois de publicar), '
+                        'mantendo visibilidade, câmeras, título e validade')
 
     p = command('remover', 'remove uma entrada do compartilhamento')
     p.add_argument('id', metavar='ID')
@@ -238,7 +241,7 @@ def cmd_adicionar(args, paths, out, now) -> int:
         if args.valido is not None:
             raise CliError(EXPIRY_OPEN_ONLY + '.')
     else:
-        expires_at = expiry_from(parse_validity(args.valido or DEFAULT_VALIDITY), now())
+        expires_at = expiry_from(parse_validity(args.valido if args.valido is not None else DEFAULT_VALIDITY), now())
     entry = add_entry(manifest, trip, args.visibilidade, cameras, title=args.titulo, expires_at=expires_at)
     save_manifest(paths['manifest'], manifest)
     print('Adicionada {} ({}; câmeras: {}). Código do link: {}'.format(
@@ -250,8 +253,8 @@ def cmd_adicionar(args, paths, out, now) -> int:
 
 def cmd_alterar(args, paths, out, now) -> int:
     if (args.visibilidade is None and args.cameras is None and args.titulo is None
-            and args.valido is None):
-        raise CliError('Nada a alterar: informe --aberta, --privada, --cameras, --titulo ou --valido.')
+            and args.valido is None and not args.novo_link):
+        raise CliError('Nada a alterar: informe --aberta, --privada, --cameras, --titulo, --valido ou --novo-link.')
     trip = find_trip(load_trips(paths['indice']), args.id)
     manifest = load_manifest(paths['manifest'])
     if not find_entry(manifest, args.id):
@@ -268,7 +271,7 @@ def cmd_alterar(args, paths, out, now) -> int:
     else:
         expires_at = KEEP
     entry = update_entry(manifest, trip, visibility=args.visibilidade, cameras=args.cameras, title=args.titulo,
-                         expires_at=expires_at)
+                         expires_at=expires_at, new_link=args.novo_link)
     save_manifest(paths['manifest'], manifest)
     print('Alterada {} ({}; câmeras: {}).'.format(
         args.id, VISIBILITY_LABELS[entry['visibility']],
@@ -419,7 +422,14 @@ def cmd_conferir(args, paths, out, fetch, now) -> int:
             expired_keys.add(data_key(entry))
             expired_keys.update(video_key(entry, camera) for camera in entry['cameras'])
     expired_keys = frozenset(k for k in published if k in expired_keys)
-    results = check.run_checks(config['hostname'], published, fetch, expired_keys=expired_keys)
+    # What the site must echo in X-Link-Expires-At for each published open document that is still live.
+    expected_expiry = {}
+    for entry in manifest['entries']:
+        key = data_key(entry)
+        if entry['visibility'] == 'open' and key in published and key not in expired_keys:
+            expected_expiry[key] = entry.get('expires_at')
+    results = check.run_checks(config['hostname'], published, fetch, expired_keys=expired_keys,
+                               expected_expiry=expected_expiry)
     failed = 0
     for ok, description, detail in results:
         if ok:

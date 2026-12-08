@@ -59,6 +59,18 @@ class TestShareManifest(unittest.TestCase):
             add_entry(m, TRIP, 'open', [])
         self.assertEqual(m['entries'], [])
 
+    def test_update_entry_new_link_rotates_only_the_share_id(self):
+        for visibility, expires in (('open', '2026-12-09T15:00:00Z'), ('private', None)):
+            m = empty_manifest()
+            add_entry(m, TRIP, visibility, ['front'], title='T', expires_at=expires)
+            before = dict(m['entries'][0])
+            entry = update_entry(m, TRIP, new_link=True)
+            self.assertNotEqual(entry['share_id'], before['share_id'])
+            self.assertEqual(entry['visibility'], before['visibility'])
+            self.assertEqual(entry['cameras'], before['cameras'])
+            self.assertEqual(entry['title'], before['title'])
+            self.assertEqual(entry.get('expires_at'), before.get('expires_at'))
+
     def test_update_entry_rejects_empty_cameras_and_keeps_them(self):
         m = empty_manifest()
         e = add_entry(m, TRIP, 'private', ['front'])

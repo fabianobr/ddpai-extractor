@@ -60,10 +60,11 @@ class FakeFetch:
         return status, response_headers, body
 
 
-def run(responses, published=None, expired_keys=frozenset()):
+def run(responses, published=None, expired_keys=frozenset(), expected_expiry=None):
     fetch = FakeFetch(responses)
+    kwargs = {} if expected_expiry is None else {'expected_expiry': expected_expiry}
     results = check.run_checks(HOST, PUBLISHED if published is None else published, fetch,
-                               expired_keys=expired_keys)
+                               expired_keys=expired_keys, **kwargs)
     return results, fetch
 
 
@@ -103,6 +104,49 @@ class RunChecksTest(unittest.TestCase):
     def test_expired_keys_do_not_change_other_checks(self):
         results, _ = run(good_responses(), expired_keys=frozenset(['a/{}.json'.format(OTHER)]))
         self.assertEqual(len(results), 10)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_expiry_header_must_match_the_manifest(self):
+        key = 'a/{}.json'.format(SID_A)
+        stamp = '2026-12-09T15:00:00Z'
+        url = BASE + '/' + key
+        for header, ok in ((stamp, True), (None, False), ('2030-01-01T00:00:00Z', False)):
+            responses = good_responses()
+            responses[(url, ())] = (200, {} if header is None else {'X-Link-Expires-At': header})
+            results, _ = run(responses, expected_expiry={key: stamp})
+            by_desc = {d: (o, det) for o, d, det in results}
+            passed, detail = by_desc['{} (aberto) acessível'.format(key)]
+            self.assertEqual(passed, ok, header)
+            if not ok:
+                self.assertIn('validade no site difere do manifesto (site: {}, manifesto: {})'.format(
+                    header or 'ausente', stamp), detail)
+
+    def test_open_entry_without_expiry_must_not_carry_the_header(self):
+        key = 'a/{}.json'.format(SID_A)
+        url = BASE + '/' + key
+        responses = good_responses()
+        results, _ = run(responses, expected_expiry={key: None})
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+        responses[(url, ())] = (200, {'x-link-expires-at': '2026-12-09T15:00:00Z'})
+        results, _ = run(responses, expected_expiry={key: None})
+        failed = [(d, det) for ok, d, det in results if not ok]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('site: 2026-12-09T15:00:00Z, manifesto: sem prazo', failed[0][1])
+
+    def test_keys_absent_from_expected_expiry_are_not_checked(self):
+        key = 'a/{}.json'.format(SID_A)
+        responses = good_responses()
+        responses[(BASE + '/' + key, ())] = (200, {'X-Link-Expires-At': 'anything'})
+        results, _ = run(responses, expected_expiry={})
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+        results, _ = run(responses)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_expired_key_is_not_subject_to_the_expiry_header_check(self):
+        key = 'a/{}.json'.format(SID_A)
+        responses = good_responses()
+        responses[(BASE + '/' + key, ())] = (410, {})
+        results, _ = run(responses, expired_keys=frozenset([key]), expected_expiry={key: '2026-12-09T15:00:00Z'})
         self.assertTrue(all(ok for ok, _, _ in results), results)
 
     def test_order_of_checks(self):

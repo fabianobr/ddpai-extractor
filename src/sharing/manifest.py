@@ -181,7 +181,7 @@ def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], t
 
 
 def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, cameras: Optional[List[str]] = None,
-                 title: Optional[str] = None, expires_at: Any = KEEP) -> dict:
+                 title: Optional[str] = None, expires_at: Any = KEEP, new_link: bool = False) -> dict:
     trip_id = str(trip['id'])
     entry = find_entry(manifest, trip_id)
     if not entry:
@@ -203,8 +203,10 @@ def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, c
     if new_visibility != 'open' and expires_at is KEEP:
         new_expires = None
     _check_expiry(new_visibility, new_expires)
-    if visibility is not None and visibility != old_visibility:
+    # A new link (leak response) or a visibility change issues a new share_id; the old objects leave on publish.
+    if new_link or (visibility is not None and visibility != old_visibility):
         entry['share_id'] = new_share_id()
+    if visibility is not None:
         entry['visibility'] = visibility
     if new_expires is None:
         entry.pop('expires_at', None)
