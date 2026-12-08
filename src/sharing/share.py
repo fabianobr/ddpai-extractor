@@ -22,6 +22,7 @@ from src.sharing.config import (
     load_config,
     render_wrangler,
 )
+from src.sharing.export import data_key, video_key
 from src.sharing.manifest import (
     CAMERAS,
     EXPIRES_FORMAT,
@@ -412,10 +413,12 @@ def cmd_conferir(args, paths, out, fetch, now) -> int:
         raise CliError(str(exc))
     manifest = load_manifest(paths['manifest'])
     published = manifest.get('published', {})
-    expired_ids = [e['share_id'] for e in manifest['entries']
-                   if e['visibility'] == 'open' and is_expired(e, now())]
-    expired_keys = frozenset(k for k in published
-                             if k.startswith('a/') and any(sid in k for sid in expired_ids))
+    expired_keys = set()
+    for entry in manifest['entries']:
+        if entry['visibility'] == 'open' and is_expired(entry, now()):
+            expired_keys.add(data_key(entry))
+            expired_keys.update(video_key(entry, camera) for camera in entry['cameras'])
+    expired_keys = frozenset(k for k in published if k in expired_keys)
     results = check.run_checks(config['hostname'], published, fetch, expired_keys=expired_keys)
     failed = 0
     for ok, description, detail in results:

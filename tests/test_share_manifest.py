@@ -196,9 +196,6 @@ class TestShareManifest(unittest.TestCase):
             self.assertEqual(load_manifest(path), m)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 NOW = datetime(2026, 12, 8, 15, 0, 0, tzinfo=timezone.utc)
 STAMP = '2026-12-09T15:00:00Z'
@@ -256,8 +253,21 @@ class TestShareExpiry(unittest.TestCase):
         self.assertEqual(str(ctx.exception), 'A validade só vale para entradas abertas')
 
     def test_add_entry_rejects_malformed_expiry(self):
+        for bad in ('amanhã', '2026-13-45T99:99:99Z', '\u0662\u0660\u0662\u0666-12-09T15:00:00Z'):
+            with self.assertRaises(ManifestError):
+                add_entry(empty_manifest(), TRIP, 'open', ['front'], expires_at=bad)
+
+    def test_update_entry_rejects_impossible_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
         with self.assertRaises(ManifestError):
-            add_entry(empty_manifest(), TRIP, 'open', ['front'], expires_at='amanhã')
+            update_entry(m, TRIP, expires_at='2026-13-45T99:99:99Z')
+        self.assertEqual(e['expires_at'], STAMP)
+
+    def test_validity_and_expiry_patterns_are_ascii_only(self):
+        self.assertIsNone(EXPIRES_RE.fullmatch('\u0662\u0660\u0662\u0666-12-09T15:00:00Z'))
+        with self.assertRaises(ManifestError):
+            parse_validity('\u0663d')
 
     def test_update_entry_sets_clears_and_keeps_expiry(self):
         m = empty_manifest()
@@ -270,7 +280,13 @@ class TestShareExpiry(unittest.TestCase):
         update_entry(m, TRIP, expires_at=None)
         self.assertNotIn('expires_at', e)
         self.assertEqual(e['share_id'], sid)
-        self.assertIs(KEEP, KEEP)
+
+    def test_update_entry_default_keeps_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        update_entry(m, TRIP, cameras=['front'])
+        update_entry(m, TRIP, expires_at=KEEP)
+        self.assertEqual(e['expires_at'], STAMP)
 
     def test_update_entry_private_clears_and_rejects_expiry(self):
         m = empty_manifest()
@@ -301,7 +317,14 @@ class TestShareExpiry(unittest.TestCase):
     def test_load_rejects_invalid_or_private_expiry(self):
         for bad in (self.entry(expires_at='2026-12-09'), self.entry(expires_at=5),
                     self.entry(expires_at=None), self.entry(expires_at='2026-12-09T15:00:00+00:00'),
-                    self.entry(visibility='private', expires_at=STAMP)):
+                    self.entry(visibility='private', expires_at=STAMP),
+                    self.entry(expires_at='2026-13-45T99:99:99Z'),
+                    self.entry(expires_at='2026-02-30T10:00:00Z'),
+                    self.entry(expires_at='\u0662\u0660\u0662\u0666-12-09T15:00:00Z')):
             with self.assertRaises(ManifestError) as ctx:
                 load_manifest(self.write(bad))
             self.assertIn('validade inválida', str(ctx.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

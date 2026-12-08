@@ -10,7 +10,7 @@ CAMERAS = ('front', 'rear')
 VISIBILITIES = ('open', 'private')
 PREFIX = {'open': 'a', 'private': 'p'}
 SHARE_ID_RE = re.compile(r'[A-Za-z0-9_-]{22}')
-EXPIRES_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+EXPIRES_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
 VALIDITY_RE = re.compile(r'^([1-9][0-9]{0,2})([hd])$')
 VALIDITY_ERROR = 'Validade inválida: use por exemplo 12h, 1d, 3d ou sempre'
 EXPIRY_OPEN_ONLY = 'A validade só vale para entradas abertas'
@@ -51,15 +51,25 @@ def is_expired(entry: dict, now: datetime) -> bool:
     return now >= expires
 
 
+def valid_expires_at(value: Any) -> bool:
+    """True for a real UTC date in the exact YYYY-MM-DDTHH:MM:SSZ format (ASCII digits only)."""
+    if not isinstance(value, str) or not EXPIRES_RE.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, EXPIRES_FORMAT)
+    except ValueError:
+        return False
+    return True
+
+
 def _valid_expiry(visibility: str, expires_at: Any) -> bool:
-    return (visibility == 'open' and isinstance(expires_at, str)
-            and EXPIRES_RE.fullmatch(expires_at) is not None)
+    return visibility == 'open' and valid_expires_at(expires_at)
 
 
 def _check_expiry(visibility: str, expires_at: Any) -> None:
     if expires_at is None:
         return
-    if not isinstance(expires_at, str) or not EXPIRES_RE.fullmatch(expires_at):
+    if not valid_expires_at(expires_at):
         raise ManifestError('Validade inválida: {!r}'.format(expires_at))
     if visibility != 'open':
         raise ManifestError(EXPIRY_OPEN_ONLY)

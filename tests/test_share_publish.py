@@ -102,7 +102,8 @@ class PublishTest(unittest.TestCase):
     def test_malformed_expiry_is_refused_before_running_anything(self):
         key = 'a/{}.json'.format(SID)
         other = 'p/index.json'
-        for bad in ('amanhã', '2026-12-09T15:00:00Z\nX-Evil: 1', '2026-12-09', ''):
+        for bad in ('amanhã', '2026-12-09T15:00:00Z\nX-Evil: 1', '2026-12-09', '',
+                    '2026-13-45T99:99:99Z', '\u0662\u0660\u0662\u0666-12-09T15:00:00Z'):
             desired = desired_for(other, key)
             desired[key]['expires_at'] = bad
             runner = FakeRunner()

@@ -10,7 +10,7 @@ import os
 from typing import Any, Callable, Dict, List, Tuple
 
 from src.sharing.config import ROOT
-from src.sharing.manifest import EXPIRES_RE
+from src.sharing.manifest import valid_expires_at
 from src.sharing.preview import KEY_RE
 from src.sharing.stage import INDEX_KEY
 
@@ -61,7 +61,7 @@ def publish(operations: List[Tuple[str, str]], desired: Dict[str, Dict[str, Any]
         if not allowed_key(key):
             raise PublishError('Chave fora da lista permitida, nada foi enviado: {!r}'.format(key))
         expires_at = desired.get(key, {}).get('expires_at') if action == 'upload' else None
-        if expires_at is not None and not (isinstance(expires_at, str) and EXPIRES_RE.fullmatch(expires_at)):
+        if expires_at is not None and not valid_expires_at(expires_at):
             raise PublishError('Validade inválida para {}, nada foi enviado: {!r}'.format(key, expires_at))
     published = manifest.setdefault('published', {})
     done = {'uploaded': 0, 'deleted': 0}
