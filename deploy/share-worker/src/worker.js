@@ -5,7 +5,8 @@
 // never match the allowlist. Workers/web globals only (no Node APIs).
 //
 //   /a/<key>   open objects, no auth; 410 once the entry's `expires-at` metadata
-//              (on a/<sid>.json, also governing its videos) has passed or is malformed
+//              (on a/<sid>.json, also governing its videos) has passed or is malformed;
+//              valid expiry is echoed in the X-Link-Expires-At response header
 //   /p/<key>   private objects, only after verifyAccess (fails closed)
 //   /p/entrar  login landing, 302 back to the app after verifyAccess
 //
@@ -30,6 +31,8 @@ const CACHE_NONE = 'no-store';
 
 // Same shape the publisher writes (YYYY-MM-DDTHH:MM:SSZ, UTC); anything else fails closed.
 const EXPIRES_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+const EXPIRY_HEADER = 'X-Link-Expires-At';
 
 const TEXT_HEADERS = { 'Content-Type': 'text/plain; charset=utf-8' };
 
@@ -130,9 +133,17 @@ async function route(request, env, pathname) {
     }
 
     const cacheOpen = `public, max-age=${Math.min(OPEN_MAX_AGE_S, left)}`;
-    const response = await objectResponse(env.BUCKET, key, request, cacheOpen);
-    if (!response) return notFound();
-    return { response, cacheControl: response.status === 416 ? CACHE_NONE : cacheOpen };
+    const served = await objectResponse(env.BUCKET, key, request, cacheOpen);
+    if (!served) return notFound();
+    // The publisher check (`share conferir`) reads the expiry back from this
+    // header; only success responses of an entry that has a valid expiry carry it.
+    const expiresAt = entry.customMetadata?.['expires-at'];
+    let response = served;
+    if (expiresAt !== undefined && served.status < 400) {
+      response = new Response(served.body, served);
+      response.headers.set(EXPIRY_HEADER, expiresAt);
+    }
+    return { response, cacheControl: served.status === 416 ? CACHE_NONE : cacheOpen };
   }
 
   if (isPrivate) {

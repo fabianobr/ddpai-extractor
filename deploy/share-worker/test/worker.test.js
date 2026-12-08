@@ -244,6 +244,38 @@ test('Range on a video before expiry is 206 with the capped cache', async () => 
   assert.deepEqual(new Uint8Array(await res.arrayBuffer()), mp4.slice(10, 20));
 });
 
+test('a valid future expires-at is echoed in X-Link-Expires-At on every success response', async () => {
+  const when = isoIn(3600);
+  for (const [kind, path] of OPEN_TARGETS) {
+    for (const method of ['GET', 'HEAD']) {
+      for (const headers of [{}, { Range: 'bytes=0-9' }]) {
+        const env = makeEnv();
+        setExpiry(env, when);
+        const res = await call(path, { env, method, headers });
+        const label = `${kind} ${method} ${JSON.stringify(headers)}`;
+        assert.ok(res.status === 200 || res.status === 206, `${label}: ${res.status}`);
+        assert.equal(res.headers.get('X-Link-Expires-At'), when, label);
+      }
+    }
+  }
+});
+
+test('no X-Link-Expires-At without expiry metadata, nor on errors', async () => {
+  for (const [kind, path] of OPEN_TARGETS) {
+    const res = await call(path);
+    assert.equal(res.status, 200, kind);
+    assert.ok(!res.headers.has('X-Link-Expires-At'), kind);
+  }
+  const expired = makeEnv();
+  setExpiry(expired, isoIn(-10));
+  assert.ok(!(await call(`/a/${SID}.json`, { env: expired })).headers.has('X-Link-Expires-At'));
+  const env = makeEnv();
+  setExpiry(env, isoIn(3600));
+  const unsatisfiable = await call(`/a/v/${SID}_front.mp4`, { env, headers: { Range: 'bytes=5000-' } });
+  assert.equal(unsatisfiable.status, 416);
+  assert.ok(!unsatisfiable.headers.has('X-Link-Expires-At'));
+});
+
 test('an expired link answers 410 for json and video, GET and HEAD, with or without Range', async () => {
   for (const when of [isoIn(-100), isoIn(-1), '2020-01-01T00:00:00Z']) {
     for (const [kind, path] of OPEN_TARGETS) {
