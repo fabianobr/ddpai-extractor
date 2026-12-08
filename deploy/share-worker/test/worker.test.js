@@ -277,7 +277,8 @@ test('expires-at equal to now is already expired', async (t) => {
 
 test('a malformed expires-at fails closed with 410', async () => {
   for (const bad of ['2026-12-09', 'amanhã', '', '2026-12-09T10:00:00', '2099-12-09T10:00:00+00:00',
-    '2099-12-09T10:00:00.000Z', '2099-13-45T10:00:00Z', ' 2099-12-09T10:00:00Z']) {
+    '2099-12-09T10:00:00.000Z', '2099-13-45T10:00:00Z', ' 2099-12-09T10:00:00Z',
+    '2099-02-30T00:00:00Z', '2099-12-09T24:00:00Z', '2099-04-31T10:00:00Z']) {
     for (const [kind, path] of OPEN_TARGETS) {
       const env = makeEnv();
       setExpiry(env, bad);
@@ -285,6 +286,25 @@ test('a malformed expires-at fails closed with 410', async () => {
       assert.equal(res.status, 410, `${JSON.stringify(bad)} ${kind}`);
       assert.equal(await res.text(), 'Este link expirou.');
       assert.equal(res.headers.get('Cache-Control'), 'no-store');
+    }
+  }
+});
+
+test('the expiry gate precedes conditional and range handling', async () => {
+  const cases = [
+    ['If-None-Match', { 'If-None-Match': `"etag-a/${SID}.json"` }],
+    ['If-Range', { 'If-Range': `"etag-a/v/${SID}_front.mp4"`, Range: 'bytes=0-9' }],
+    ['unsatisfiable Range', { Range: 'bytes=999999999-' }],
+  ];
+  for (const [label, headers] of cases) {
+    for (const [kind, path] of OPEN_TARGETS) {
+      const env = makeEnv();
+      setExpiry(env, isoIn(-10));
+      const res = await call(path, { env, headers });
+      assert.equal(res.status, 410, `${label} ${kind}`);
+      assert.equal(await res.text(), 'Este link expirou.', `${label} ${kind}`);
+      assert.equal(res.headers.get('Cache-Control'), 'no-store', `${label} ${kind}`);
+      assert.ok(!res.headers.has('Content-Range'), `${label} ${kind}`);
     }
   }
 });

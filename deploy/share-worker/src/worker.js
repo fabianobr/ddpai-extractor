@@ -72,6 +72,9 @@ function secondsLeft(customMetadata) {
   if (!EXPIRES_AT_RE.test(raw)) return 0;
   const expiresMs = Date.parse(raw);
   if (Number.isNaN(expiresMs)) return 0;
+  // Date.parse rolls impossible dates over (Feb 30, T24:00:00Z); only a value
+  // that survives the round-trip is a real instant.
+  if (new Date(expiresMs).toISOString().replace('.000Z', 'Z') !== raw) return 0;
   return Math.floor((expiresMs - Date.now()) / 1000);
 }
 
