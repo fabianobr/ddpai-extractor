@@ -24,12 +24,14 @@ GOOD_HEADERS = {
     'strict-transport-security': 'max-age=31536000',
     'x-content-type-options': 'nosniff',
 }
+SHARE_CONFIG_BODY = b'window.SHARE_CONFIG = {"mode": "share"};\n'
 LOGIN = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login/' + HOST})
 
 
 def good_responses():
     return {
         (BASE + '/', ()): (200, dict(GOOD_HEADERS)),
+        (BASE + '/share-config.js', ()): (200, {}, SHARE_CONFIG_BODY),
         (BASE + '/robots.txt', ()): (200, {}),
         (BASE + '/nao-existe', ()): (404, {}),
         (BASE + '/p/index.json', ()): LOGIN,
@@ -52,7 +54,9 @@ class FakeFetch:
         value = self.responses[(url, tuple(sorted(headers.items())))]
         if isinstance(value, Exception):
             raise value
-        return value
+        status, response_headers = value[0], value[1]
+        body = value[2] if len(value) > 2 else b''
+        return status, response_headers, body
 
 
 def run(responses, published=None):
@@ -64,9 +68,9 @@ def run(responses, published=None):
 class RunChecksTest(unittest.TestCase):
     def test_all_ok(self):
         results, fetch = run(good_responses())
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 10)
         self.assertTrue(all(ok for ok, _, _ in results), results)
-        self.assertEqual(len(fetch.calls), 9)
+        self.assertEqual(len(fetch.calls), 10)
         for url, headers in fetch.calls:
             self.assertTrue(url.startswith(BASE))
             self.assertIn(headers, ({}, RANGE))
@@ -74,7 +78,8 @@ class RunChecksTest(unittest.TestCase):
     def test_order_of_checks(self):
         _, fetch = run(good_responses())
         urls = [u[len(BASE):] for u, _ in fetch.calls]
-        self.assertEqual(urls[:5], ['/', '/robots.txt', '/nao-existe', '/p/index.json', '/p/entrar?volta='])
+        self.assertEqual(urls[:6], ['/', '/share-config.js', '/robots.txt', '/nao-existe', '/p/index.json',
+                                    '/p/entrar?volta='])
 
     def test_private_200_is_failure(self):
         responses = good_responses()
@@ -103,6 +108,55 @@ class RunChecksTest(unittest.TestCase):
         responses[(BASE + '/p/index.json', ())] = (303, {'location': '/cdn-cgi/access/login/x'})
         results, _ = run(responses)
         self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_redirect_to_foreign_host_with_access_path_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': 'https://evil.example/cdn-cgi/access/login'})
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('evil.example', failed[0][2])
+
+    def test_redirect_to_lookalike_access_host_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': 'https://evilcloudflareaccess.com/x'})
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_redirect_relative_access_path_is_ok(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': '/cdn-cgi/access/login?x'})
+        results, _ = run(responses)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_redirect_same_host_access_path_is_ok(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': BASE + '/cdn-cgi/access/login'})
+        results, _ = run(responses)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_redirect_relative_other_path_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': '/outro'})
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_error_without_message_reports_exception_type(self):
+        responses = good_responses()
+        responses[(BASE + '/robots.txt', ())] = TimeoutError()
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0][2], 'TimeoutError')
+
+    def test_share_config_not_share_mode_is_failure(self):
+        for status, body in ((200, b'window.SHARE_CONFIG = null;'), (404, SHARE_CONFIG_BODY)):
+            responses = good_responses()
+            responses[(BASE + '/share-config.js', ())] = (status, {}, body)
+            results, _ = run(responses)
+            failed = [r for r in results if not r[0]]
+            self.assertEqual(len(failed), 1, (status, body))
+            self.assertIn('share-config', failed[0][1])
 
     def test_network_error_is_failure(self):
         responses = good_responses()
@@ -155,7 +209,7 @@ class RunChecksTest(unittest.TestCase):
 
     def test_nothing_published_only_runs_base_checks(self):
         results, _ = run(good_responses(), published={})
-        self.assertEqual(len(results), 5)
+        self.assertEqual(len(results), 6)
 
 
 class NoRedirectHandlerTest(unittest.TestCase):
@@ -166,10 +220,14 @@ class NoRedirectHandlerTest(unittest.TestCase):
 
     def test_http_fetch_uses_no_redirect_opener(self):
         built = []
+        closed = []
 
         class FakeOpener:
             def open(self, req, timeout=None):
-                raise urllib.error.HTTPError(req.full_url, 302, 'Found', {'Location': '/x', 'X-A': 'B'}, None)
+                error = urllib.error.HTTPError(req.full_url, 302, 'Found', {'Location': '/x', 'X-A': 'B'}, None)
+                closed.append(error)
+                error.close = lambda: closed.append('closed')
+                raise error
 
         def fake_build(*handlers):
             built.extend(handlers)
@@ -178,10 +236,12 @@ class NoRedirectHandlerTest(unittest.TestCase):
         original = check.urllib.request.build_opener
         check.urllib.request.build_opener = fake_build
         try:
-            status, headers = check.http_fetch(BASE + '/', {})
+            status, headers, body = check.http_fetch(BASE + '/', {})
         finally:
             check.urllib.request.build_opener = original
         self.assertEqual(status, 302)
+        self.assertEqual(body, b'')
+        self.assertIn('closed', closed)
         self.assertEqual(headers['location'], '/x')
         self.assertEqual(headers['x-a'], 'B')
         self.assertTrue(any(isinstance(h, check.NoRedirect) for h in built))

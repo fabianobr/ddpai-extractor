@@ -13,8 +13,9 @@ RANGE_HEADERS = {'Range': 'bytes=0-1'}
 LOGIN_STATUSES = (302, 303, 401, 403)
 ACCESS_HOST_SUFFIX = '.cloudflareaccess.com'
 ACCESS_PATH_PART = '/cdn-cgi/access/'
+SHARE_MODE_MARKER = '"mode": "share"'
 
-Fetch = Callable[[str, Dict[str, str]], Tuple[int, Dict[str, str]]]
+Fetch = Callable[[str, Dict[str, str]], Tuple[int, Dict[str, str], bytes]]
 Result = Tuple[bool, str, str]
 
 
@@ -25,7 +26,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_fetch(url: str, headers: Dict[str, str]) -> Tuple[int, Dict[str, str]]:
+def http_fetch(url: str, headers: Dict[str, str]) -> Tuple[int, Dict[str, str], bytes]:
+    """GET without following redirects; returns (status, lower-cased headers, first 64 KiB of the body)."""
     request_headers = {'User-Agent': USER_AGENT}
     request_headers.update(headers)
     request = urllib.request.Request(url, headers=request_headers, method='GET')
@@ -33,39 +35,55 @@ def http_fetch(url: str, headers: Dict[str, str]) -> Tuple[int, Dict[str, str]]:
     try:
         response = opener.open(request, timeout=TIMEOUT_S)
     except urllib.error.HTTPError as exc:
-        return exc.code, {k.lower(): v for k, v in exc.headers.items()}
+        try:
+            return exc.code, {k.lower(): v for k, v in exc.headers.items()}, b''
+        finally:
+            exc.close()
     with response:
-        response.read(MAX_BODY)
-        return response.status, {k.lower(): v for k, v in response.headers.items()}
+        body = response.read(MAX_BODY)
+        return response.status, {k.lower(): v for k, v in response.headers.items()}, body
 
 
-def _redirect_goes_to_login(location: str) -> bool:
+def _redirect_goes_to_login(location: str, hostname: str) -> bool:
+    """The Access login host, or the checked site itself serving the Access path."""
     parsed = urllib.parse.urlparse(location)
     host = (parsed.hostname or '').lower()
-    return host.endswith(ACCESS_HOST_SUFFIX) or ACCESS_PATH_PART in parsed.path
+    if host.endswith(ACCESS_HOST_SUFFIX):
+        return True
+    same_origin = host in ('', hostname.lower())
+    return same_origin and ACCESS_PATH_PART in parsed.path
 
 
-def _blocked_without_login(status: int, headers: Dict[str, str]) -> Tuple[bool, str]:
+def _blocked_without_login(status: int, headers: Dict[str, str], body: bytes,
+                           hostname: str) -> Tuple[bool, str]:
     if status not in LOGIN_STATUSES:
         return False, 'esperado 302, 303, 401 ou 403, veio {}'.format(status)
     if status in (302, 303):
         location = headers.get('location')
         if not location:
             return False, 'redirecionamento {} sem cabeçalho location'.format(status)
-        if not _redirect_goes_to_login(location):
+        if not _redirect_goes_to_login(location, hostname):
             return False, 'redirecionou para {}, não para o login'.format(location)
     return True, ''
 
 
 def _expect_status(expected: int):
-    def evaluate(status: int, headers: Dict[str, str]) -> Tuple[bool, str]:
+    def evaluate(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
         if status != expected:
             return False, 'esperado {}, veio {}'.format(expected, status)
         return True, ''
     return evaluate
 
 
-def _home(status: int, headers: Dict[str, str]) -> Tuple[bool, str]:
+def _share_config(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
+    if status != 200:
+        return False, 'esperado 200, veio {}'.format(status)
+    if SHARE_MODE_MARKER not in body.decode('utf-8', 'replace'):
+        return False, 'o conteúdo não define o modo de compartilhamento ({})'.format(SHARE_MODE_MARKER)
+    return True, ''
+
+
+def _home(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
     if status != 200:
         return False, 'esperado 200, veio {}'.format(status)
     missing = []
@@ -82,7 +100,7 @@ def _home(status: int, headers: Dict[str, str]) -> Tuple[bool, str]:
     return True, ''
 
 
-def _open_video(status: int, headers: Dict[str, str]) -> Tuple[bool, str]:
+def _open_video(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
     if status != 206:
         return False, 'esperado 206 com Range, veio {}'.format(status)
     if not headers.get('content-range', '').startswith('bytes 0-1/'):
@@ -94,6 +112,7 @@ def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[R
     base = 'https://' + hostname
     plan = [
         ('página inicial com cabeçalhos de segurança', '/', {}, _home),
+        ('/share-config.js ativa o modo de compartilhamento', '/share-config.js', {}, _share_config),
         ('/robots.txt responde 200', '/robots.txt', {}, _expect_status(200)),
         ('caminho inexistente responde 404', '/nao-existe', {}, _expect_status(404)),
         ('/p/index.json exige login', '/p/index.json', {}, _blocked_without_login),
@@ -113,10 +132,10 @@ def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[R
     results = []  # type: List[Result]
     for description, path, headers, evaluate in plan:
         try:
-            status, response_headers = fetch(base + path, dict(headers))
+            status, response_headers, body = fetch(base + path, dict(headers))
         except Exception as exc:
-            results.append((False, description, str(exc)))
+            results.append((False, description, str(exc) or type(exc).__name__))
             continue
-        ok, detail = evaluate(status, response_headers)
+        ok, detail = evaluate(status, response_headers, body, hostname)
         results.append((ok, description, detail))
     return results
