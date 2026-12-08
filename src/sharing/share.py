@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -23,10 +24,16 @@ from src.sharing.config import (
 )
 from src.sharing.manifest import (
     CAMERAS,
+    EXPIRES_FORMAT,
+    EXPIRY_OPEN_ONLY,
+    KEEP,
     ManifestError,
     add_entry,
+    expiry_from,
     find_entry,
+    is_expired,
     load_manifest,
+    parse_validity,
     remove_entry,
     save_manifest,
     update_entry,
@@ -42,6 +49,7 @@ CAMERA_NAMES = {'dianteira': 'front', 'traseira': 'rear'}
 CAMERA_LABELS = {'front': 'dianteira', 'rear': 'traseira'}
 VISIBILITY_LABELS = {'open': 'aberta', 'private': 'privada'}
 DEFAULT_PREVIEW_PORT = 8766
+DEFAULT_VALIDITY = '1d'
 KIND_LABELS = {'trip': 'viagem', 'stop': 'parada', 'video': 'vídeo sem GPS'}
 
 
@@ -120,6 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument('--cameras', type=camera_list, metavar='LISTA',
                        help='câmeras a compartilhar: dianteira, traseira ou dianteira,traseira')
         p.add_argument('--titulo', metavar='TEXTO', help='título mostrado ao compartilhar')
+        p.add_argument('--valido', metavar='PRAZO',
+                       help='validade do link aberto: 12h, 1d, 3d... ou sempre (padrão ao abrir: {}); '
+                            'depois do prazo o link deixa de funcionar'.format(DEFAULT_VALIDITY))
 
     p = command('adicionar', 'adiciona uma entrada ao compartilhamento (a visibilidade é obrigatória)')
     p.add_argument('id', metavar='ID')
@@ -158,10 +169,41 @@ def sort_key(trip: Dict[str, Any]) -> str:
     return str(trip.get('id'))
 
 
-def cmd_listar(args, paths, out) -> int:
+def local_stamp(expires_at: str, fmt: str) -> str:
+    """An expires_at (UTC) as local time of the host."""
+    expires = datetime.strptime(expires_at, EXPIRES_FORMAT).replace(tzinfo=timezone.utc)
+    return expires.astimezone().strftime(fmt)
+
+
+def state_label(entry: Dict[str, Any], now: datetime) -> str:
+    label = VISIBILITY_LABELS[entry['visibility']]
+    if entry.get('expires_at') is None:
+        return label
+    if is_expired(entry, now):
+        return label + ' (expirada)'
+    return '{} até {}'.format(label, local_stamp(entry['expires_at'], '%d/%m %H:%M'))
+
+
+def print_share_details(entry: Dict[str, Any], paths, out) -> None:
+    """Validity of an open entry and, when the local config is valid, the full link."""
+    if entry['visibility'] == 'open':
+        if entry.get('expires_at') is None:
+            print('Sem prazo de validade.', file=out)
+        else:
+            print('Válido até {}'.format(local_stamp(entry['expires_at'], '%d/%m/%Y %H:%M')), file=out)
+    try:
+        config = load_config(paths['config'])
+    except ConfigError:
+        return
+    prefix = 'a' if entry['visibility'] == 'open' else 'p'
+    print('Link: https://{}/#{}-{}'.format(config['hostname'], prefix, entry['share_id']), file=out)
+
+
+def cmd_listar(args, paths, out, now) -> int:
     trips = load_trips(paths['indice'])
     manifest = load_manifest(paths['manifest'])
-    state = {e['trip_id']: VISIBILITY_LABELS[e['visibility']] for e in manifest['entries']}
+    current = now()
+    state = {e['trip_id']: state_label(e, current) for e in manifest['entries']}
     ordered = sorted(trips, key=sort_key, reverse=True)
     for number, trip in enumerate(ordered, 1):
         trip_id = str(trip.get('id'))
@@ -180,33 +222,52 @@ def cmd_listar(args, paths, out) -> int:
     for entry in manifest['entries']:
         if entry['trip_id'] not in in_index:
             print('{}  {}  no manifesto, mas fora do índice (use remover)'.format(
-                entry['trip_id'], VISIBILITY_LABELS[entry['visibility']]), file=out)
+                entry['trip_id'], state_label(entry, current)), file=out)
     return 0
 
 
-def cmd_adicionar(args, paths, out) -> int:
+def cmd_adicionar(args, paths, out, now) -> int:
     trip = find_trip(load_trips(paths['indice']), args.id)
     manifest = load_manifest(paths['manifest'])
     cameras = args.cameras if args.cameras is not None else cameras_with_video(trip)
     if not cameras:
         raise CliError('A entrada {} não tem vídeo para compartilhar.'.format(args.id))
-    entry = add_entry(manifest, trip, args.visibilidade, cameras, title=args.titulo)
+    expires_at = None
+    if args.visibilidade == 'private':
+        if args.valido is not None:
+            raise CliError(EXPIRY_OPEN_ONLY + '.')
+    else:
+        expires_at = expiry_from(parse_validity(args.valido or DEFAULT_VALIDITY), now())
+    entry = add_entry(manifest, trip, args.visibilidade, cameras, title=args.titulo, expires_at=expires_at)
     save_manifest(paths['manifest'], manifest)
     print('Adicionada {} ({}; câmeras: {}). Código do link: {}'.format(
         args.id, VISIBILITY_LABELS[entry['visibility']],
         ', '.join(CAMERA_LABELS[c] for c in entry['cameras']), entry['share_id']), file=out)
+    print_share_details(entry, paths, out)
     return 0
 
 
-def cmd_alterar(args, paths, out) -> int:
-    if args.visibilidade is None and args.cameras is None and args.titulo is None:
-        raise CliError('Nada a alterar: informe --aberta, --privada, --cameras ou --titulo.')
+def cmd_alterar(args, paths, out, now) -> int:
+    if (args.visibilidade is None and args.cameras is None and args.titulo is None
+            and args.valido is None):
+        raise CliError('Nada a alterar: informe --aberta, --privada, --cameras, --titulo ou --valido.')
     trip = find_trip(load_trips(paths['indice']), args.id)
     manifest = load_manifest(paths['manifest'])
     if not find_entry(manifest, args.id):
         raise CliError('Viagem {} não está no compartilhamento.'.format(args.id))
-    before = find_entry(manifest, args.id)['share_id']
-    entry = update_entry(manifest, trip, visibility=args.visibilidade, cameras=args.cameras, title=args.titulo)
+    current = find_entry(manifest, args.id)
+    before = current['share_id']
+    becomes_open = (args.visibilidade or current['visibility']) == 'open'
+    if args.valido is not None:
+        if not becomes_open:
+            raise CliError(EXPIRY_OPEN_ONLY + '.')
+        expires_at = expiry_from(parse_validity(args.valido), now())
+    elif args.visibilidade == 'open' and current['visibility'] != 'open':
+        expires_at = expiry_from(parse_validity(DEFAULT_VALIDITY), now())
+    else:
+        expires_at = KEEP
+    entry = update_entry(manifest, trip, visibility=args.visibilidade, cameras=args.cameras, title=args.titulo,
+                         expires_at=expires_at)
     save_manifest(paths['manifest'], manifest)
     print('Alterada {} ({}; câmeras: {}).'.format(
         args.id, VISIBILITY_LABELS[entry['visibility']],
@@ -214,6 +275,7 @@ def cmd_alterar(args, paths, out) -> int:
     if entry['share_id'] != before:
         print('O link antigo deixa de funcionar.', file=out)
         print('Novo código do link: {}'.format(entry['share_id']), file=out)
+    print_share_details(entry, paths, out)
     return 0
 
 
@@ -300,17 +362,22 @@ def cmd_implantar(args, paths, out, runner) -> int:
 YES_ANSWERS = ('s', 'sim', 'y', 'yes')
 
 
-def cmd_publicar(args, paths, out, transcoder, runner, ask) -> int:
+def cmd_publicar(args, paths, out, transcoder, runner, ask, now) -> int:
     try:
         config = load_config(paths['config'])
     except ConfigError as exc:
         raise CliError(str(exc))
     trips = load_trips(paths['indice'])
     manifest = load_manifest(paths['manifest'])
-    pairs = resolve_entries(manifest, trips)
+    # Expired entries stay in the manifest but are left out of the staging, so their objects are deleted.
+    expired = [e['trip_id'] for e in manifest['entries'] if is_expired(e, now())]
+    live = dict(manifest, entries=[e for e in manifest['entries'] if e['trip_id'] not in expired])
+    pairs = resolve_entries(live, trips)
     desired = build_staging(pairs, ROOT, paths['staging'], paths['cache'], transcoder=transcoder)
     plan = plan_publish(desired, manifest.get('published', {}))
     print(format_plan(plan, desired), file=out)
+    if expired:
+        print('Expirada(s), tirada(s) do site: {}'.format(', '.join(expired)), file=out)
     if args.simular:
         print('Simulação: nada foi enviado.', file=out)
         return 0
@@ -338,13 +405,18 @@ def cmd_publicar(args, paths, out, transcoder, runner, ask) -> int:
     return 0
 
 
-def cmd_conferir(args, paths, out, fetch) -> int:
+def cmd_conferir(args, paths, out, fetch, now) -> int:
     try:
         config = load_config(paths['config'])
     except ConfigError as exc:
         raise CliError(str(exc))
     manifest = load_manifest(paths['manifest'])
-    results = check.run_checks(config['hostname'], manifest.get('published', {}), fetch)
+    published = manifest.get('published', {})
+    expired_ids = [e['share_id'] for e in manifest['entries']
+                   if e['visibility'] == 'open' and is_expired(e, now())]
+    expired_keys = frozenset(k for k in published
+                             if k.startswith('a/') and any(sid in k for sid in expired_ids))
+    results = check.run_checks(config['hostname'], published, fetch, expired_keys=expired_keys)
     failed = 0
     for ok, description, detail in results:
         if ok:
@@ -368,7 +440,10 @@ def describe_os_error(exc: OSError) -> str:
 
 def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, transcoder=ensure_transcoded,
          runner: Callable[[List[str], Path], int] = run_command, ask=input,
-         fetch=check.http_fetch) -> int:
+         fetch=check.http_fetch, now: Optional[Callable[[], datetime]] = None) -> int:
+    if now is None:
+        def now() -> datetime:
+            return datetime.now(timezone.utc)
     parser = build_parser()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -393,11 +468,11 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
     }
     try:
         if args.comando == 'listar':
-            return cmd_listar(args, paths, out)
+            return cmd_listar(args, paths, out, now)
         if args.comando == 'adicionar':
-            return cmd_adicionar(args, paths, out)
+            return cmd_adicionar(args, paths, out, now)
         if args.comando == 'alterar':
-            return cmd_alterar(args, paths, out)
+            return cmd_alterar(args, paths, out, now)
         if args.comando == 'remover':
             return cmd_remover(args, paths, out)
         if args.comando == 'visualizar':
@@ -405,9 +480,9 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         if args.comando == 'implantar':
             return cmd_implantar(args, paths, out, runner)
         if args.comando == 'publicar':
-            return cmd_publicar(args, paths, out, transcoder, runner, ask)
+            return cmd_publicar(args, paths, out, transcoder, runner, ask, now)
         if args.comando == 'conferir':
-            return cmd_conferir(args, paths, out, fetch)
+            return cmd_conferir(args, paths, out, fetch, now)
         return cmd_preparar(args, paths, out, transcoder)
     except (CliError, ManifestError, StagingError, TranscodeError) as exc:
         print('Erro: {}'.format(exc), file=err)

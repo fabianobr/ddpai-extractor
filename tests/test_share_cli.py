@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -49,6 +50,18 @@ def fake_transcoder(src, cache_dir):
 
 def missing_ffmpeg_transcoder(src, cache_dir):
     raise FileNotFoundError(2, 'No such file or directory', 'ffmpeg')
+
+
+NOW = datetime(2026, 12, 8, 15, 0, 0, tzinfo=timezone.utc)
+
+
+def fixed_now():
+    return NOW
+
+
+def local_text(stamp, fmt):
+    parsed = datetime.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    return parsed.astimezone().strftime(fmt)
 
 
 VALID_CONFIG = {
@@ -104,6 +117,7 @@ class ShareCliTest(unittest.TestCase):
     def invoke(self, *args, **kwargs):
         out, err = io.StringIO(), io.StringIO()
         argv = list(args) + ['--indice', str(self.index), '--pasta', str(self.pasta)]
+        kwargs.setdefault('now', fixed_now)
         code = share.main(argv, out=out, err=err, **kwargs)
         return code, out.getvalue(), err.getvalue()
 
@@ -549,6 +563,244 @@ class ShareCliTest(unittest.TestCase):
         self.assertEqual(share.main([], out=out, err=err), 2)
         self.assertIn('conferir', err.getvalue())
 
+    def entry(self, trip_id=TRIP_ID):
+        return next(e for e in self.manifest()['entries'] if e['trip_id'] == trip_id)
+
+    def set_expiry(self, trip_id, stamp):
+        data = self.manifest()
+        for e in data['entries']:
+            if e['trip_id'] == trip_id:
+                e['expires_at'] = stamp
+        share.save_manifest(self.manifest_path, data)
+
+    def test_add_open_defaults_to_one_day(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--aberta')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry()['expires_at'], '2026-12-09T15:00:00Z')
+        self.assertIn('Válido até ' + local_text('2026-12-09T15:00:00Z', '%d/%m/%Y %H:%M'), out)
+
+    def test_add_with_explicit_validity(self):
+        for text, stamp in (('3d', '2026-12-11T15:00:00Z'), ('12h', '2026-12-09T03:00:00Z')):
+            if self.manifest_path.exists():
+                self.manifest_path.unlink()
+            self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--valido', text), 0)
+            self.assertEqual(self.entry()['expires_at'], stamp, text)
+
+    def test_add_validity_sempre_has_no_expiry(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--aberta', '--valido', 'sempre')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('expires_at', self.entry())
+        self.assertIn('Sem prazo de validade.', out)
+        self.assertNotIn('Válido até', out)
+
+    def test_add_invalid_validity_exits_2(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--aberta', '--valido', '1w')
+        self.assertEqual(code, 2)
+        self.assertIn('Validade inválida: use por exemplo 12h, 1d, 3d ou sempre', err)
+        self.assertFalse(self.manifest_path.exists())
+
+    def test_add_private_never_has_expiry(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--privada')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('expires_at', self.entry())
+        self.assertNotIn('Válido até', out)
+        self.assertNotIn('Sem prazo', out)
+
+    def test_add_private_with_validity_exits_2(self):
+        for text in ('3d', 'sempre'):
+            code, out, err = self.invoke('adicionar', TRIP_ID, '--privada', '--valido', text)
+            self.assertEqual(code, 2, text)
+            self.assertIn('A validade só vale para entradas abertas', err)
+            self.assertFalse(self.manifest_path.exists())
+
+    def test_alter_validity_keeps_share_id(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        sid = self.entry()['share_id']
+        code, out, err = self.invoke('alterar', TRIP_ID, '--valido', '3d')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry()['share_id'], sid)
+        self.assertEqual(self.entry()['expires_at'], '2026-12-11T15:00:00Z')
+        self.assertNotIn('O link antigo', out)
+        self.assertIn('Válido até ' + local_text('2026-12-11T15:00:00Z', '%d/%m/%Y %H:%M'), out)
+        code, out, err = self.invoke('alterar', TRIP_ID, '--valido', 'sempre')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('expires_at', self.entry())
+        self.assertIn('Sem prazo de validade.', out)
+
+    def test_alter_revives_an_expired_entry_with_the_same_link(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.set_expiry(TRIP_ID, '2026-12-01T00:00:00Z')
+        sid = self.entry()['share_id']
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--valido', '1d'), 0)
+        self.assertEqual(self.entry()['share_id'], sid)
+        self.assertEqual(self.entry()['expires_at'], '2026-12-09T15:00:00Z')
+
+    def test_alter_to_open_without_validity_defaults_to_one_day(self):
+        self.run_code('adicionar', TRIP_ID, '--privada')
+        code, out, err = self.invoke('alterar', TRIP_ID, '--aberta')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry()['expires_at'], '2026-12-09T15:00:00Z')
+        self.assertIn('O link antigo deixa de funcionar.', out)
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--privada'), 0)
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--aberta', '--valido', 'sempre'), 0)
+        self.assertNotIn('expires_at', self.entry())
+
+    def test_alter_to_private_clears_expiry(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--privada'), 0)
+        self.assertNotIn('expires_at', self.entry())
+
+    def test_alter_open_without_validity_keeps_current_expiry(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta', '--valido', '3d')
+        self.assertEqual(self.run_code('alterar', TRIP_ID, '--aberta', '--titulo', 'x'), 0)
+        self.assertEqual(self.entry()['expires_at'], '2026-12-11T15:00:00Z')
+
+    def test_alter_private_entry_with_validity_exits_2(self):
+        self.run_code('adicionar', TRIP_ID, '--privada')
+        for extra in ([], ['--privada']):
+            code, out, err = self.invoke('alterar', TRIP_ID, '--valido', '3d', *extra)
+            self.assertEqual(code, 2)
+            self.assertIn('A validade só vale para entradas abertas', err)
+        self.assertNotIn('expires_at', self.entry())
+
+    def test_alter_nothing_message_mentions_validity(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        code, out, err = self.invoke('alterar', TRIP_ID)
+        self.assertEqual(code, 2)
+        self.assertIn('--valido', err)
+
+    def test_add_and_alter_print_the_link_when_config_is_valid(self):
+        self.write_config()
+        out = self.run_out('adicionar', TRIP_ID, '--aberta')
+        sid = self.entry()['share_id']
+        self.assertIn('Link: https://share.example.net/#a-' + sid, out)
+        out = self.run_out('alterar', TRIP_ID, '--valido', '3d')
+        self.assertIn('Link: https://share.example.net/#a-' + sid, out)
+        out = self.run_out('alterar', TRIP_ID, '--privada')
+        self.assertIn('Link: https://share.example.net/#p-' + self.entry()['share_id'], out)
+
+    def test_no_link_line_without_valid_config(self):
+        code, out, err = self.invoke('adicionar', TRIP_ID, '--aberta')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('Link:', out)
+        self.assertIn(self.entry()['share_id'], out)
+        (self.pasta / 'config.json').write_text('{"hostname": 1}', encoding='utf-8')
+        code, out, err = self.invoke('alterar', TRIP_ID, '--titulo', 'x')
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('Link:', out)
+        self.assertEqual(err, '')
+
+    def test_list_state_column_shows_expiry(self):
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.run_code('adicionar', OLD_ID, '--aberta', '--valido', 'sempre')
+        self.run_code('adicionar', STOP_ID, '--aberta')
+        self.set_expiry(STOP_ID, '2026-12-08T15:00:00Z')
+        lines = self.run_out('listar').splitlines()
+        by_id = {i: l for i in (OLD_ID, TRIP_ID, STOP_ID) for l in lines if i in l}
+        self.assertIn('aberta até ' + local_text('2026-12-09T15:00:00Z', '%d/%m %H:%M'), by_id[TRIP_ID])
+        self.assertTrue(by_id[OLD_ID].rstrip().endswith('aberta'), by_id[OLD_ID])
+        self.assertIn('aberta (expirada)', by_id[STOP_ID])
+
+    def expired_share(self):
+        self.write_config()
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--aberta', '--valido', '12h'), 0)
+        self.assertEqual(self.run_code('adicionar', OLD_ID, '--aberta', '--valido', 'sempre'), 0)
+        sids = {e['trip_id']: e['share_id'] for e in self.manifest()['entries']}
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        return sids
+
+    def test_publicar_sends_the_expiry_metadata_for_open_documents(self):
+        self.write_config()
+        self.run_code('adicionar', TRIP_ID, '--aberta')
+        self.assertEqual(self.run_code('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                       ask=self.asker('s')), 0)
+        sid = self.entry()['share_id']
+        by_key = {cmd[-1].split('trips-bucket/', 1)[1]: cmd for cmd, _ in self.calls}
+        doc = by_key['a/{}.json'.format(sid)]
+        self.assertEqual(doc[doc.index('--header-upload') + 1], 'X-Amz-Meta-Expires-At: 2026-12-09T15:00:00Z')
+        self.assertNotIn('--header-upload', by_key['a/v/{}_front.mp4'.format(sid)])
+        self.assertNotIn('--header-upload', by_key['p/index.json'])
+
+    def test_publicar_takes_expired_entries_off_the_site_but_keeps_them_in_the_manifest(self):
+        sids = self.expired_share()
+        self.calls = []
+        later = lambda: datetime(2026, 12, 9, 3, 0, 0, tzinfo=timezone.utc)
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'), now=later)
+        self.assertEqual(code, 0, err)
+        self.assertIn('Expirada(s), tirada(s) do site: ' + TRIP_ID, out)
+        deleted = {cmd[-1].split('trips-bucket/', 1)[1] for cmd, _ in self.calls if cmd[1] == 'delete'}
+        self.assertEqual(deleted, {'a/{}.json'.format(sids[TRIP_ID]), 'a/v/{}_front.mp4'.format(sids[TRIP_ID]),
+                                   'a/v/{}_rear.mp4'.format(sids[TRIP_ID])})
+        data = self.manifest()
+        self.assertEqual([e['trip_id'] for e in data['entries']], [TRIP_ID, OLD_ID])
+        self.assertTrue(all(not k.startswith('a/') or sids[OLD_ID] in k for k in data['published']))
+        self.assertIn('p/index.json', data['published'])
+
+    def test_publicar_without_expired_entries_prints_no_expired_line(self):
+        self.expired_share()
+        code, out, err = self.invoke('publicar', '--sim', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'))
+        self.assertNotIn('Expirada(s)', out)
+
+    def test_publicar_simular_also_reports_expired(self):
+        self.expired_share()
+        later = lambda: datetime(2026, 12, 9, 3, 0, 0, tzinfo=timezone.utc)
+        code, out, err = self.invoke('publicar', '--simular', transcoder=fake_transcoder, runner=self.runner,
+                                     ask=self.asker('s'), now=later)
+        self.assertEqual(code, 0, err)
+        self.assertIn('Expirada(s), tirada(s) do site: ' + TRIP_ID, out)
+
+    def test_conferir_expects_expired_open_keys_to_be_gone(self):
+        sids = self.expired_share()
+        sid = sids[TRIP_ID]
+        base = 'https://share.example.net'
+        inner = self.conferir_fetch_all()
+
+        def fetch(url, headers):
+            path = url[len(base):]
+            if sid in path:
+                return 410, {}, b''
+            return inner(url, headers)
+
+        later = lambda: datetime(2026, 12, 9, 3, 0, 0, tzinfo=timezone.utc)
+        code, out, err = self.invoke('conferir', fetch=fetch, now=later)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('a/{}.json (aberto, expirado) bloqueado'.format(sid), out)
+        self.assertIn('a/{}.json (aberto) acessível'.format(sids[OLD_ID]), out)
+        # not yet expired: the same 410 is now a failure
+        code, out, err = self.invoke('conferir', fetch=fetch)
+        self.assertEqual(code, 1)
+        self.assertIn('a/{}.json (aberto) acessível'.format(sid), out)
+
+    def conferir_fetch_all(self):
+        base = 'https://share.example.net'
+        headers = {
+            'content-security-policy': "frame-ancestors 'none'",
+            'x-robots-tag': 'noindex',
+            'strict-transport-security': 'max-age=1',
+            'x-content-type-options': 'nosniff',
+        }
+        login = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login'}, b'')
+
+        def fetch(url, hdrs):
+            path = url[len(base):]
+            if path == '/':
+                return 200, headers, b''
+            if path == '/share-config.js':
+                return 200, {}, b'window.SHARE_CONFIG = {"mode": "share"};'
+            if path == '/robots.txt':
+                return 200, {}, b''
+            if path == '/nao-existe':
+                return 404, {}, b''
+            if path.startswith('/p/'):
+                return login
+            if path.endswith('.mp4'):
+                return 206, {'content-range': 'bytes 0-1/10'}, b''
+            return 200, {}, b''
+        return fetch
+
     def test_wrangler_command(self):
         with mock.patch.dict(share.os.environ, {'WRANGLER': '/x/wrangler --flag'}):
             self.assertEqual(share.wrangler_command(), ['/x/wrangler', '--flag'])
@@ -570,3 +822,4 @@ class ShareCliTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
