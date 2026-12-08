@@ -66,7 +66,11 @@ def sanitize_trip(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]
 
 def entry_document(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
     """Create a document for an entry."""
-    return {'version': 1, 'trips': [sanitize_trip(trip, entry)]}
+    document = {'version': 1, 'trips': [sanitize_trip(trip, entry)]}
+    if entry.get('expires_at') is not None:
+        # In the body (not only in the object metadata) so that changing it changes the digest.
+        document['expires_at'] = entry['expires_at']
+    return document
 
 
 def index_item(trip: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:

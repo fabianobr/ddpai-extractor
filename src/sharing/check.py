@@ -4,7 +4,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 TIMEOUT_S = 15
 MAX_BODY = 64 * 1024
@@ -14,6 +14,7 @@ LOGIN_REDIRECT_STATUSES = (302, 303)
 ACCESS_HOST_SUFFIX = '.cloudflareaccess.com'
 ACCESS_PATH_PART = '/cdn-cgi/access/'
 SHARE_MODE_MARKER = '"mode": "share"'
+EXPIRY_HEADER = 'x-link-expires-at'
 
 Fetch = Callable[[str, Dict[str, str]], Tuple[int, Dict[str, str], bytes]]
 Result = Tuple[bool, str, str]
@@ -103,6 +104,12 @@ def _home(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> T
     return True, ''
 
 
+def _expired_blocked(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
+    if status not in (404, 410):
+        return False, 'esperado 410 (ou 404), veio {}: o link expirado ainda responde'.format(status)
+    return True, ''
+
+
 def _open_video(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
     if status != 206:
         return False, 'esperado 206 com Range, veio {}'.format(status)
@@ -111,8 +118,24 @@ def _open_video(status: int, headers: Dict[str, str], body: bytes, hostname: str
     return True, ''
 
 
-def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[Result]:
+def _open_json_with_expiry(expected: Optional[str]):
+    """200 and the X-Link-Expires-At header equal to the manifest's expiry (None = no header at all)."""
+    def evaluate(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
+        if status != 200:
+            return False, 'esperado 200, veio {}'.format(status)
+        site = next((v for k, v in headers.items() if k.lower() == EXPIRY_HEADER), None)
+        if site != expected:
+            return False, 'validade no site difere do manifesto (site: {}, manifesto: {})'.format(
+                site if site is not None else 'ausente', expected if expected is not None else 'sem prazo')
+        return True, ''
+    return evaluate
+
+
+def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch,
+               expired_keys: FrozenSet[str] = frozenset(),
+               expected_expiry: Optional[Dict[str, Optional[str]]] = None) -> List[Result]:
     base = 'https://' + hostname
+    expected_expiry = expected_expiry or {}
     plan = [
         ('página inicial com cabeçalhos de segurança', '/', {}, _home),
         ('/share-config.js ativa o modo de compartilhamento', '/share-config.js', {}, _share_config),
@@ -127,10 +150,15 @@ def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[R
             plan.append(('{} (privado) exige login'.format(key), '/' + key,
                          RANGE_HEADERS if is_video else {}, _blocked_without_login))
     for key in sorted(published):
-        if key.startswith('a/v/') and key.endswith('.mp4'):
+        if key.startswith('a/') and key in expired_keys:
+            is_video = key.endswith('.mp4')
+            plan.append(('{} (aberto, expirado) bloqueado'.format(key), '/' + key,
+                         RANGE_HEADERS if is_video else {}, _expired_blocked))
+        elif key.startswith('a/v/') and key.endswith('.mp4'):
             plan.append(('{} (aberto) aceita Range'.format(key), '/' + key, RANGE_HEADERS, _open_video))
         elif key.startswith('a/') and key.endswith('.json'):
-            plan.append(('{} (aberto) acessível'.format(key), '/' + key, {}, _expect_status(200)))
+            evaluate = _open_json_with_expiry(expected_expiry[key]) if key in expected_expiry else _expect_status(200)
+            plan.append(('{} (aberto) acessível'.format(key), '/' + key, {}, evaluate))
 
     results = []  # type: List[Result]
     for description, path, headers, evaluate in plan:

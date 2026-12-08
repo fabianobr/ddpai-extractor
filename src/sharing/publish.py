@@ -10,6 +10,7 @@ import os
 from typing import Any, Callable, Dict, List, Tuple
 
 from src.sharing.config import ROOT
+from src.sharing.manifest import valid_expires_at
 from src.sharing.preview import KEY_RE
 from src.sharing.stage import INDEX_KEY
 
@@ -56,9 +57,12 @@ def rclone_command() -> str:
 def publish(operations: List[Tuple[str, str]], desired: Dict[str, Dict[str, Any]], manifest: Dict[str, Any],
             save: Callable[[], None], config: Dict[str, str],
             runner: Callable[[List[str], Any], int]) -> Dict[str, int]:
-    for _, key in operations:
+    for action, key in operations:
         if not allowed_key(key):
             raise PublishError('Chave fora da lista permitida, nada foi enviado: {!r}'.format(key))
+        expires_at = desired.get(key, {}).get('expires_at') if action == 'upload' else None
+        if expires_at is not None and not valid_expires_at(expires_at):
+            raise PublishError('Validade inválida para {}, nada foi enviado: {!r}'.format(key, expires_at))
     published = manifest.setdefault('published', {})
     done = {'uploaded': 0, 'deleted': 0}
     for action, key in operations:
@@ -66,8 +70,11 @@ def publish(operations: List[Tuple[str, str]], desired: Dict[str, Dict[str, Any]
             if key not in published:
                 published[key] = ''
                 save()
-            cmd = [rclone_command(), 'copyto', '--s3-no-check-bucket', '--s3-no-head',
-                   desired[key]['path'], remote_path(config, key)]
+            cmd = [rclone_command(), 'copyto', '--s3-no-check-bucket', '--s3-no-head']
+            if desired[key].get('expires_at') is not None:
+                # Stored by R2 as object metadata `expires-at`; the Worker refuses the link after it.
+                cmd += ['--header-upload', 'X-Amz-Meta-Expires-At: ' + desired[key]['expires_at']]
+            cmd += [desired[key]['path'], remote_path(config, key)]
             verb, ok_codes = 'enviar', (0,)
         elif action == 'delete':
             cmd = [rclone_command(), 'delete', remote_path(config, key)]

@@ -1,14 +1,20 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from src.sharing.manifest import (
+    EXPIRES_RE,
+    KEEP,
     ManifestError,
     add_entry,
     empty_manifest,
+    expiry_from,
     find_entry,
+    is_expired,
     load_manifest,
+    parse_validity,
     new_share_id,
     remove_entry,
     save_manifest,
@@ -52,6 +58,18 @@ class TestShareManifest(unittest.TestCase):
         with self.assertRaises(ManifestError):
             add_entry(m, TRIP, 'open', [])
         self.assertEqual(m['entries'], [])
+
+    def test_update_entry_new_link_rotates_only_the_share_id(self):
+        for visibility, expires in (('open', '2026-12-09T15:00:00Z'), ('private', None)):
+            m = empty_manifest()
+            add_entry(m, TRIP, visibility, ['front'], title='T', expires_at=expires)
+            before = dict(m['entries'][0])
+            entry = update_entry(m, TRIP, new_link=True)
+            self.assertNotEqual(entry['share_id'], before['share_id'])
+            self.assertEqual(entry['visibility'], before['visibility'])
+            self.assertEqual(entry['cameras'], before['cameras'])
+            self.assertEqual(entry['title'], before['title'])
+            self.assertEqual(entry.get('expires_at'), before.get('expires_at'))
 
     def test_update_entry_rejects_empty_cameras_and_keeps_them(self):
         m = empty_manifest()
@@ -188,6 +206,136 @@ class TestShareManifest(unittest.TestCase):
             path = Path(tmp) / 'manifest.json'
             save_manifest(path, m)
             self.assertEqual(load_manifest(path), m)
+
+
+
+NOW = datetime(2026, 12, 8, 15, 0, 0, tzinfo=timezone.utc)
+STAMP = '2026-12-09T15:00:00Z'
+
+
+class TestShareExpiry(unittest.TestCase):
+    def write(self, entry):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'manifest.json'
+        path.write_text(json.dumps({'version': 1, 'entries': [entry], 'published': {}}), encoding='utf-8')
+        return path
+
+    def entry(self, **extra):
+        base = {'trip_id': '1', 'share_id': SID_A, 'visibility': 'open', 'cameras': ['front'], 'title': None}
+        base.update(extra)
+        return base
+
+    def test_parse_validity(self):
+        self.assertEqual(parse_validity('12h'), timedelta(hours=12))
+        self.assertEqual(parse_validity('3d'), timedelta(days=3))
+        self.assertEqual(parse_validity('1d'), timedelta(days=1))
+        self.assertIsNone(parse_validity('sempre'))
+        for bad in ('0d', '1w', '', '1000h', '-1d', 'd', '1.5d', ' 1d', 'SEMPRE'):
+            with self.assertRaises(ManifestError) as ctx:
+                parse_validity(bad)
+            self.assertEqual(str(ctx.exception), 'Validade inválida: use por exemplo 12h, 1d, 3d ou sempre')
+
+    def test_expiry_from(self):
+        self.assertEqual(expiry_from(timedelta(days=1), NOW), STAMP)
+        self.assertEqual(expiry_from(timedelta(hours=12), NOW), '2026-12-09T03:00:00Z')
+        self.assertIsNone(expiry_from(None, NOW))
+        self.assertRegex(STAMP, EXPIRES_RE.pattern)
+
+    def test_expiry_from_converts_to_utc(self):
+        local = NOW.astimezone(timezone(timedelta(hours=-3)))
+        self.assertEqual(expiry_from(timedelta(days=1), local), STAMP)
+
+    def test_is_expired_boundary_and_missing(self):
+        self.assertFalse(is_expired({'visibility': 'open'}, NOW))
+        entry = {'expires_at': '2026-12-08T15:00:00Z'}
+        self.assertTrue(is_expired(entry, NOW))
+        self.assertFalse(is_expired(entry, NOW - timedelta(seconds=1)))
+        self.assertTrue(is_expired(entry, NOW + timedelta(seconds=1)))
+
+    def test_add_entry_stores_expiry_for_open_only(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        self.assertEqual(e['expires_at'], STAMP)
+        m2 = empty_manifest()
+        e2 = add_entry(m2, TRIP, 'open', ['front'])
+        self.assertNotIn('expires_at', e2)
+        with self.assertRaises(ManifestError) as ctx:
+            add_entry(empty_manifest(), TRIP, 'private', ['front'], expires_at=STAMP)
+        self.assertEqual(str(ctx.exception), 'A validade só vale para entradas abertas')
+
+    def test_add_entry_rejects_malformed_expiry(self):
+        for bad in ('amanhã', '2026-13-45T99:99:99Z', '\u0662\u0660\u0662\u0666-12-09T15:00:00Z'):
+            with self.assertRaises(ManifestError):
+                add_entry(empty_manifest(), TRIP, 'open', ['front'], expires_at=bad)
+
+    def test_update_entry_rejects_impossible_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        with self.assertRaises(ManifestError):
+            update_entry(m, TRIP, expires_at='2026-13-45T99:99:99Z')
+        self.assertEqual(e['expires_at'], STAMP)
+
+    def test_validity_and_expiry_patterns_are_ascii_only(self):
+        self.assertIsNone(EXPIRES_RE.fullmatch('\u0662\u0660\u0662\u0666-12-09T15:00:00Z'))
+        with self.assertRaises(ManifestError):
+            parse_validity('\u0663d')
+
+    def test_update_entry_sets_clears_and_keeps_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        sid = e['share_id']
+        update_entry(m, TRIP, title='x')
+        self.assertEqual(e['expires_at'], STAMP)
+        update_entry(m, TRIP, expires_at='2026-12-20T00:00:00Z')
+        self.assertEqual(e['expires_at'], '2026-12-20T00:00:00Z')
+        update_entry(m, TRIP, expires_at=None)
+        self.assertNotIn('expires_at', e)
+        self.assertEqual(e['share_id'], sid)
+
+    def test_update_entry_default_keeps_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        update_entry(m, TRIP, cameras=['front'])
+        update_entry(m, TRIP, expires_at=KEEP)
+        self.assertEqual(e['expires_at'], STAMP)
+
+    def test_update_entry_private_clears_and_rejects_expiry(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'open', ['front'], expires_at=STAMP)
+        update_entry(m, TRIP, visibility='private')
+        self.assertNotIn('expires_at', e)
+        with self.assertRaises(ManifestError) as ctx:
+            update_entry(m, TRIP, expires_at=STAMP)
+        self.assertEqual(str(ctx.exception), 'A validade só vale para entradas abertas')
+        self.assertNotIn('expires_at', e)
+        # private -> open with a new expiry in the same call is fine
+        update_entry(m, TRIP, visibility='open', expires_at=STAMP)
+        self.assertEqual(e['expires_at'], STAMP)
+
+    def test_update_entry_failed_validation_leaves_entry_untouched(self):
+        m = empty_manifest()
+        e = add_entry(m, TRIP, 'private', ['front'], title='a')
+        before = dict(e)
+        with self.assertRaises(ManifestError):
+            update_entry(m, TRIP, title='b', expires_at=STAMP)
+        self.assertEqual(e, before)
+
+    def test_load_accepts_old_manifest_and_valid_expiry(self):
+        self.assertNotIn('expires_at', load_manifest(self.write(self.entry()))['entries'][0])
+        loaded = load_manifest(self.write(self.entry(expires_at=STAMP)))
+        self.assertEqual(loaded['entries'][0]['expires_at'], STAMP)
+
+    def test_load_rejects_invalid_or_private_expiry(self):
+        for bad in (self.entry(expires_at='2026-12-09'), self.entry(expires_at=5),
+                    self.entry(expires_at=None), self.entry(expires_at='2026-12-09T15:00:00+00:00'),
+                    self.entry(visibility='private', expires_at=STAMP),
+                    self.entry(expires_at='2026-13-45T99:99:99Z'),
+                    self.entry(expires_at='2026-02-30T10:00:00Z'),
+                    self.entry(expires_at='\u0662\u0660\u0662\u0666-12-09T15:00:00Z')):
+            with self.assertRaises(ManifestError) as ctx:
+                load_manifest(self.write(bad))
+            self.assertIn('validade inválida', str(ctx.exception))
 
 
 if __name__ == '__main__':

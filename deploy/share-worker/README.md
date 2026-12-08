@@ -46,10 +46,20 @@ O Worker e a prévia (`visualizar`) têm as mesmas rotas e os mesmos códigos de
 propósito em quatro pontos: `Cache-Control` (a prévia usa `no-store` em tudo), `/robots.txt` (só o
 Worker), 405 no Worker contra 501 na prévia para métodos não permitidos, e percent-decoding (o Worker
 nunca decodifica o caminho). Os padrões `KEY_RE`/`VOLTA_RE` e a lista do shell são fixados como
-gêmeos por `tests/test_share_twins.py`.
+gêmeos por `tests/test_share_twins.py`. A validade das entradas abertas é outra diferença intencional:
+só o Worker aplica o prazo (410); a prévia ignora a expiração.
 
 Objetos abertos (`/a/...`) ficam em cache nos navegadores por até 5 minutos (`public, max-age=300`).
 Retirar uma entrada aberta pode levar até 5 minutos para sumir para quem já a abriu.
+
+Expiração: o documento da entrada aberta (`a/<sid>.json`) pode ter o metadado R2 `expires-at`
+(`AAAA-MM-DDTHH:MM:SSZ`, UTC). Em toda requisição a `/a/...` (documento ou vídeo, GET ou HEAD) o Worker
+consulta esse metadado: sem ele, serve como antes; com data futura, serve com `max-age` limitado ao
+tempo restante (no máximo 300 s); com data passada, igual ao instante atual ou malformada, responde
+410 `Este link expirou.` com `Cache-Control: no-store`. Respostas de sucesso (200/206) de uma entrada com
+prazo válido levam `X-Link-Expires-At: <valor>` (o `share conferir` compara com o manifesto); sem prazo, sem o
+cabeçalho. Vídeo sem o documento da entrada: 404. As rotas
+`/p/...` não são afetadas.
 
 ## Deploy
 

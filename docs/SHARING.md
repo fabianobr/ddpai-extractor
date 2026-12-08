@@ -117,6 +117,7 @@ arquivo: domínio personalizado (`custom_domain = true`, criado no deploy), `wor
 
 ```bash
 python3 -m src.sharing.share adicionar ID --aberta     # ou --privada; veja os IDs com listar
+                                                       # aberta: vale 1 dia (use --valido 12h|3d|sempre para outro prazo)
 python3 -m src.sharing.share implantar --simular       # valida com wrangler deploy --dry-run
 python3 -m src.sharing.share implantar                 # monta o app e implanta o Worker
 python3 -m src.sharing.share publicar --simular        # mostra o plano, não envia
@@ -152,12 +153,77 @@ Depois de atualizar o repositório (alterações em `web/` ou em `deploy/share-w
   quem já está logado: a sessão vale até expirar (7 dias).
 - **Sessão:** 7 dias (`168h`); depois o amigo faz login de novo.
 
-## 6. Retirar uma entrada
+## 6. Validade e retirada de entradas
+
+### 6.1 Validade do link aberto
+
+Um link **aberto** vence sozinho. Por padrão ele vale **1 dia** (`1d`); escolha outro prazo com `--valido`:
+
+```bash
+python3 -m src.sharing.share adicionar ID --aberta --valido 12h   # 12h, 1d, 3d... ou sempre
+python3 -m src.sharing.share alterar ID --valido 3d               # estende (ou encurta) sem trocar o link
+python3 -m src.sharing.share alterar ID --aberta                  # já aberta: mantém o prazo; vinda de privada: 1d
+python3 -m src.sharing.share alterar ID --privada                 # tira o prazo (privada não tem validade)
+python3 -m src.sharing.share alterar ID --novo-link               # novo link, mesma visibilidade, câmeras, título e prazo
+```
+
+- `--valido` vale só para entradas abertas: com `--privada` é erro.
+- `alterar ID --valido X` mantém o mesmo link (o `share_id` não muda). Se o prazo já passou, ele é
+  renovado a partir de agora.
+- Quando há `config.json` válido, `adicionar` e `alterar` mostram `Válido até …` e o link completo
+  (`Link: https://<hostname>/#a-<sid>`). `listar` mostra `aberta até …` ou `aberta (expirada)`.
+- `publicar` apaga do bucket os objetos das entradas expiradas (a linha `Expirada(s), tirada(s) do site: …`
+  avisa quais foram), mas **mantém a entrada no manifesto**. Para reativar, use `alterar ID --valido X`
+  e `publicar` de novo.
+- O prazo conta a partir do `adicionar`/`alterar`, **não** do `publicar`: uma transcodificação longa
+  consome parte de uma validade curta (com `12h`, por exemplo, o que demorar para publicar já foi descontado).
+- Reativar uma entrada expirada (`alterar ID --valido X` e `publicar`) recodifica e reenvia os vídeos dela,
+  porque o `publicar` anterior os apagou do bucket.
+- `conferir` espera 410 (ou 404) nas chaves publicadas de entradas expiradas; qualquer outra resposta falha.
+  Para os documentos abertos que ainda valem, ele também confere o cabeçalho `X-Link-Expires-At` da
+  resposta 200: tem de ser igual ao `expires_at` do manifesto (e ausente nas entradas sem prazo). Se
+  diferir, a falha aparece como `validade no site difere do manifesto (site: ..., manifesto: ...)`.
+- O Worker responde 410 `Este link expirou.` depois do prazo e envia `X-Link-Expires-At: <expires_at>` nas
+  respostas de sucesso de uma entrada com prazo. Os vídeos de uma entrada seguem a validade do documento dela.
+- Entradas abertas criadas antes dessa mudança não têm prazo. Para aplicar um: `alterar ID --valido 1d` e
+  `publicar` (só o JSON pequeno é reenviado; os vídeos não mudam).
+- A prévia local (`preparar` e `visualizar`) **ignora** a validade. Por isso o plano de `preparar` pode listar
+  entradas já expiradas que o `publicar` vai deixar de fora.
+
+### 6.2 Retirar uma entrada
 
 `remover` e depois `publicar`: os objetos saem do bucket e o link passa a dar 404 ("link indisponível").
 Entradas **abertas** podem continuar abrindo por até 5 minutos para quem já as abriu (cache do navegador,
-`public, max-age=300`). Mudar a visibilidade (`alterar`) gera um novo link; o antigo para de funcionar
-depois do próximo `publicar`.
+`public, max-age=300`, ou até o fim do cache se o prazo estiver mais perto). Mudar a visibilidade
+(`alterar --aberta|--privada`) gera um novo link; o antigo para de funcionar depois do próximo `publicar`.
+
+Para um vazamento, a saída é um link novo: `alterar ID --novo-link` e depois `publicar`. O comando gera outro
+`share_id` mantendo visibilidade, câmeras, título e prazo; os objetos do link antigo são apagados no
+`publicar` e podem seguir abrindo por até 5 minutos para quem já os abriu (cache do navegador). Combine com
+uma validade curta (`--valido`) para limitar o estrago.
+
+### 6.3 Limite de acessos por IP
+
+O Worker não conta quem entra: sem login a pessoa não é identificável (vários celulares dividem o mesmo IP
+por CGNAT, e uma aba anônima esquece os cookies). Contar visitantes exigiria estado novo (Durable Object
+ou KV) e não foi feito. A proteção contra abuso é uma **regra de limite de taxa da Cloudflare** no hostname
+do site, criada no painel ou pela API (não fica no repositório):
+
+- Hostname: o do site (`viagens.example.com`, o mesmo do `hostname` do `config.json`).
+- Chave: IP de origem + data center (colo).
+- Período: 10 segundos; limite: 150 requisições; ação: bloquear por 10 segundos.
+
+150 requisições em 10 s é folgado para um vídeo tocando com Range (o navegador faz poucas requisições por
+segundo), e corta raspagem em massa. Observação honesta: num Worker com domínio personalizado, a regra
+apareceu nos logs registrando bloqueios enquanto as requisições continuavam sendo atendidas. Trate a
+regra como monitoramento (conferir no painel em **Security → Events**), e conte com a validade e com o
+link novo para limitar um vazamento.
+
+### 6.4 Tamanho dos vídeos
+
+A transcodificação usa teto de 2,5 Mbps (`-maxrate 2500k -bufsize 5000k` sobre o CRF), o que dá cerca de
+**1,1 GB por hora por câmera** (antes, uma viagem de 2,5 h pesava 7,1 GB numa câmera). A versão do cache
+subiu para 3: o `publicar` seguinte recodifica uma vez o que já estava no cache.
 
 ## 7. Checklist manual
 
@@ -173,6 +239,8 @@ login, objetos abertos acessíveis e com Range). O restante é manual, num naveg
 - [ ] Um link privado abre o login; depois de entrar (PIN ou Google) a viagem toca.
 - [ ] Amigo removido da política e com a sessão revogada é recusado.
 - [ ] Uma entrada retirada responde 404 (abertas: após até 5 minutos).
+- [ ] Uma entrada aberta com prazo vencido responde 410 "Este link expirou." (`conferir` também confere).
+- [ ] A regra de limite de taxa (item 6.3) aparece no painel da Cloudflare para o hostname do site.
 - [ ] Cabeçalhos presentes (`conferir`): CSP com `frame-ancestors 'none'`, `X-Robots-Tag: noindex`,
   HSTS, `X-Content-Type-Options: nosniff`.
 - [ ] Safari/iPhone e Firefox tocam o vídeo (H.264 720p, sem áudio) e permitem avançar.

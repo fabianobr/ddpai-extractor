@@ -88,6 +88,38 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(manifest['published'][key], desired[key]['digest'])
         self.assertEqual(self.saves, 2)
 
+    def test_upload_with_expiry_adds_the_metadata_header(self):
+        key = 'a/{}.json'.format(SID)
+        desired = desired_for(key)
+        desired[key]['expires_at'] = '2026-12-09T15:00:00Z'
+        runner = FakeRunner()
+        publish.publish([('upload', key)], desired, {'published': {}}, self.save, CONFIG, runner)
+        self.assertEqual(runner.calls[0][0], [
+            publish.rclone_command(), 'copyto', '--s3-no-check-bucket', '--s3-no-head',
+            '--header-upload', 'X-Amz-Meta-Expires-At: 2026-12-09T15:00:00Z',
+            desired[key]['path'], 'r2share:trips-bucket/' + key])
+
+    def test_malformed_expiry_is_refused_before_running_anything(self):
+        key = 'a/{}.json'.format(SID)
+        other = 'p/index.json'
+        for bad in ('amanhã', '2026-12-09T15:00:00Z\nX-Evil: 1', '2026-12-09', '',
+                    '2026-13-45T99:99:99Z', '\u0662\u0660\u0662\u0666-12-09T15:00:00Z'):
+            desired = desired_for(other, key)
+            desired[key]['expires_at'] = bad
+            runner = FakeRunner()
+            manifest = {'published': {}}
+            with self.assertRaises(PublishError):
+                publish.publish([('upload', other), ('upload', key)], desired, manifest, self.save,
+                                CONFIG, runner)
+            self.assertEqual(runner.calls, [], bad)
+            self.assertEqual(manifest['published'], {}, bad)
+
+    def test_upload_without_expiry_has_no_header(self):
+        key = 'a/v/{}_front.mp4'.format(SID)
+        runner = FakeRunner()
+        publish.publish([('upload', key)], desired_for(key), {'published': {}}, self.save, CONFIG, runner)
+        self.assertNotIn('--header-upload', runner.calls[0][0])
+
     def test_delete_command(self):
         key = 'a/{}.json'.format(OLD)
         manifest = {'published': {key: 'old', 'p/index.json': 'x'}}

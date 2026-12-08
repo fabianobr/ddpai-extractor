@@ -129,6 +129,18 @@ class TestShareExport(unittest.TestCase):
         self.assertEqual(doc['trips'], [sanitize_trip(full_trip(), entry(cameras=['front', 'rear']))])
         json.dumps(doc)  # plain JSON-serializable
 
+    def test_entry_document_carries_expires_at_only_when_the_entry_has_one(self):
+        stamp = '2026-12-09T15:00:00Z'
+        doc = entry_document(full_trip(), dict(entry(visibility='open'), expires_at=stamp))
+        self.assertEqual(doc['expires_at'], stamp)
+        self.assertEqual(doc['trips'], [sanitize_trip(full_trip(), entry(visibility='open'))])
+        self.assertNotIn('expires_at', entry_document(full_trip(), entry(visibility='open')))
+        self.assertNotIn('expires_at', doc['trips'][0])
+
+    def test_index_item_never_carries_expires_at(self):
+        item = index_item(full_trip(), dict(entry(visibility='open'), expires_at='2026-12-09T15:00:00Z'))
+        self.assertNotIn('expires_at', item)
+
     def test_index_item_keys_and_values(self):
         item = index_item(full_trip(), entry(visibility='private', cameras=['rear'], title='Serra'))
         self.assertEqual(set(item), {

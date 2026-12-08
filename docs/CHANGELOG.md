@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Share link expiry**: open links expire (default 1 day; `adicionar|alterar --aberta --valido 12h|1d|3d|sempre`,
+  `alterar ID --valido X` keeps the link). The expiry is stored in the manifest and as R2 metadata `expires-at`;
+  the Worker answers 410 `Este link expirou.` after it (documents and videos), and `publicar` removes the objects of
+  expired entries while keeping them in the manifest. Private links have no expiry. The Worker echoes the expiry in
+  `X-Link-Expires-At` and `conferir` checks it against the manifest; `alterar ID --novo-link` issues a new link
+  (leak response) keeping visibility, cameras, title and expiry; `--valido ''` is an error
+- **Share rate limit and lighter videos**: `docs/SHARING.md` section 6.3 documents a Cloudflare rate-limiting rule on
+  the share hostname (per IP, 10 s, 150 requests, 10 s block; monitoring only, see the note there); the transcode
+  caps the bitrate (`-maxrate 2500k -bufsize 5000k`, ~1.1 GB per hour per camera; `TRANSCODE_VERSION` 3 re-encodes
+  the cache once)
 - **Share export (phase 1)**: `python3 -m src.sharing.share listar|adicionar|alterar|remover|preparar` chooses
   which trips to share (open: anyone with the link, no login, never listed publicly; private: only invited friends, after logging in; per camera), transcodes the videos to H.264 720p without audio
   (cached), and builds a sanitized `staging/` tree with a publish plan; nothing is uploaded

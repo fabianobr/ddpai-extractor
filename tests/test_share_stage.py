@@ -101,6 +101,38 @@ class BuildStagingTest(StageTestBase):
         entry_b = add_entry(manifest, trip_b, 'private', ['front', 'rear'])
         return manifest, [(trip_a, entry_a), (trip_b, entry_b)]
 
+    def test_desired_json_of_an_entry_with_expiry_carries_it(self):
+        stamp = '2026-12-09T15:00:00Z'
+        manifest = empty_manifest()
+        trip_a = make_trip('x1', cameras=('front',))
+        trip_b = make_trip('x2', cameras=('front',))
+        trip_c = make_trip('x3', cameras=('front',))
+        for trip in (trip_a, trip_b, trip_c):
+            write_videos(self.root, trip)
+        entry_a = add_entry(manifest, trip_a, 'open', ['front'], expires_at=stamp)
+        entry_b = add_entry(manifest, trip_b, 'open', ['front'])
+        entry_c = add_entry(manifest, trip_c, 'private', ['front'])
+        desired = build_staging([(trip_a, entry_a), (trip_b, entry_b), (trip_c, entry_c)],
+                                self.root, self.staging, self.cache, fake_transcoder)
+        for key, obj in desired.items():
+            if key == 'a/{}.json'.format(entry_a['share_id']):
+                self.assertEqual(obj['expires_at'], stamp)
+            else:
+                self.assertNotIn('expires_at', obj, key)
+        body = json.loads((self.staging / 'a' / (entry_a['share_id'] + '.json')).read_text(encoding='utf-8'))
+        self.assertEqual(body['expires_at'], stamp)
+
+    def test_extending_the_expiry_changes_the_json_digest_only(self):
+        manifest = empty_manifest()
+        trip = make_trip('x1', cameras=('front',))
+        write_videos(self.root, trip)
+        entry = add_entry(manifest, trip, 'open', ['front'], expires_at='2026-12-09T15:00:00Z')
+        first = build_staging([(trip, entry)], self.root, self.staging, self.cache, fake_transcoder)
+        update_entry(manifest, trip, expires_at='2026-12-12T15:00:00Z')
+        second = build_staging([(trip, entry)], self.root, self.staging, self.cache, fake_transcoder)
+        plan = plan_publish(second, {k: v['digest'] for k, v in first.items()})
+        self.assertEqual(plan['upload'], ['a/{}.json'.format(entry['share_id'])])
+
     def test_missing_video_fails_before_transcoding(self):
         transcoder = Mock()
         trip1 = make_trip('x1', cameras=('front',))
