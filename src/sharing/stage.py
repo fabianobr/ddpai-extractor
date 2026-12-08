@@ -125,6 +125,8 @@ def build_staging(
 
         for trip, entry in pairs:
             write_json(data_key(entry), entry_document(trip, entry))
+            if entry.get('expires_at') is not None:
+                desired[data_key(entry)]['expires_at'] = entry['expires_at']
             for camera in entry['cameras']:
                 cached, digest = transcoded[(entry['trip_id'], camera)]
                 key = video_key(entry, camera)

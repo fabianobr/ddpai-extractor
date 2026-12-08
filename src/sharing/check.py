@@ -4,7 +4,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, FrozenSet, List, Tuple
 
 TIMEOUT_S = 15
 MAX_BODY = 64 * 1024
@@ -103,6 +103,12 @@ def _home(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> T
     return True, ''
 
 
+def _expired_blocked(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
+    if status not in (404, 410):
+        return False, 'esperado 410 (ou 404), veio {}: o link expirado ainda responde'.format(status)
+    return True, ''
+
+
 def _open_video(status: int, headers: Dict[str, str], body: bytes, hostname: str) -> Tuple[bool, str]:
     if status != 206:
         return False, 'esperado 206 com Range, veio {}'.format(status)
@@ -111,7 +117,8 @@ def _open_video(status: int, headers: Dict[str, str], body: bytes, hostname: str
     return True, ''
 
 
-def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[Result]:
+def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch,
+               expired_keys: FrozenSet[str] = frozenset()) -> List[Result]:
     base = 'https://' + hostname
     plan = [
         ('página inicial com cabeçalhos de segurança', '/', {}, _home),
@@ -127,7 +134,11 @@ def run_checks(hostname: str, published: Dict[str, str], fetch: Fetch) -> List[R
             plan.append(('{} (privado) exige login'.format(key), '/' + key,
                          RANGE_HEADERS if is_video else {}, _blocked_without_login))
     for key in sorted(published):
-        if key.startswith('a/v/') and key.endswith('.mp4'):
+        if key.startswith('a/') and key in expired_keys:
+            is_video = key.endswith('.mp4')
+            plan.append(('{} (aberto, expirado) bloqueado'.format(key), '/' + key,
+                         RANGE_HEADERS if is_video else {}, _expired_blocked))
+        elif key.startswith('a/v/') and key.endswith('.mp4'):
             plan.append(('{} (aberto) aceita Range'.format(key), '/' + key, RANGE_HEADERS, _open_video))
         elif key.startswith('a/') and key.endswith('.json'):
             plan.append(('{} (aberto) acessível'.format(key), '/' + key, {}, _expect_status(200)))

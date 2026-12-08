@@ -8,6 +8,7 @@ HOST = 'share.example.net'
 BASE = 'https://' + HOST
 SID_A = 'A' * 22
 SID_P = 'P' * 22
+OTHER = 'O' * 22
 RANGE = {'Range': 'bytes=0-1'}
 
 PUBLISHED = {
@@ -59,9 +60,10 @@ class FakeFetch:
         return status, response_headers, body
 
 
-def run(responses, published=None):
+def run(responses, published=None, expired_keys=frozenset()):
     fetch = FakeFetch(responses)
-    results = check.run_checks(HOST, PUBLISHED if published is None else published, fetch)
+    results = check.run_checks(HOST, PUBLISHED if published is None else published, fetch,
+                               expired_keys=expired_keys)
     return results, fetch
 
 
@@ -74,6 +76,34 @@ class RunChecksTest(unittest.TestCase):
         for url, headers in fetch.calls:
             self.assertTrue(url.startswith(BASE))
             self.assertIn(headers, ({}, RANGE))
+
+    def test_expired_open_keys_must_answer_410_or_404(self):
+        expired = frozenset(['a/{}.json'.format(SID_A), 'a/v/{}_front.mp4'.format(SID_A)])
+        json_url = (BASE + '/a/{}.json'.format(SID_A), ())
+        video_url = (BASE + '/a/v/{}_front.mp4'.format(SID_A), tuple(RANGE.items()))
+        for json_status, video_status in ((410, 410), (404, 410), (410, 404)):
+            responses = good_responses()
+            responses[json_url] = (json_status, {})
+            responses[video_url] = (video_status, {})
+            results, _ = run(responses, expired_keys=expired)
+            self.assertTrue(all(ok for ok, _, _ in results), results)
+            labels = [d for _, d, _ in results]
+            self.assertIn('a/{}.json (aberto, expirado) bloqueado'.format(SID_A), labels)
+            self.assertIn('a/v/{}_front.mp4 (aberto, expirado) bloqueado'.format(SID_A), labels)
+            self.assertNotIn('a/{}.json (aberto) acessível'.format(SID_A), labels)
+
+    def test_expired_open_key_still_served_is_failure(self):
+        expired = frozenset(['a/{}.json'.format(SID_A)])
+        results, _ = run(good_responses(), expired_keys=expired)  # json still answers 200
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('expirado', failed[0][1])
+        self.assertIn('200', failed[0][2])
+
+    def test_expired_keys_do_not_change_other_checks(self):
+        results, _ = run(good_responses(), expired_keys=frozenset(['a/{}.json'.format(OTHER)]))
+        self.assertEqual(len(results), 10)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
 
     def test_order_of_checks(self):
         _, fetch = run(good_responses())

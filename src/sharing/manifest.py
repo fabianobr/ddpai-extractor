@@ -2,17 +2,67 @@ import json
 import os
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 CAMERAS = ('front', 'rear')
 VISIBILITIES = ('open', 'private')
 PREFIX = {'open': 'a', 'private': 'p'}
 SHARE_ID_RE = re.compile(r'[A-Za-z0-9_-]{22}')
+EXPIRES_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+VALIDITY_RE = re.compile(r'^([1-9][0-9]{0,2})([hd])$')
+VALIDITY_ERROR = 'Validade inválida: use por exemplo 12h, 1d, 3d ou sempre'
+EXPIRY_OPEN_ONLY = 'A validade só vale para entradas abertas'
+EXPIRES_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+
+# update_entry sentinel: leave expires_at as it is (None means "clear it").
+KEEP = object()
 
 
 class ManifestError(ValueError):
     pass
+
+
+def parse_validity(text: str) -> Optional[timedelta]:
+    """'12h' / '3d' -> timedelta; 'sempre' -> None (no expiry)."""
+    if text == 'sempre':
+        return None
+    match = VALIDITY_RE.fullmatch(text)
+    if not match:
+        raise ManifestError(VALIDITY_ERROR)
+    amount = int(match.group(1))
+    return timedelta(hours=amount) if match.group(2) == 'h' else timedelta(days=amount)
+
+
+def expiry_from(delta: Optional[timedelta], now: datetime) -> Optional[str]:
+    """The expires_at string (UTC) for now + delta; None when there is no expiry."""
+    if delta is None:
+        return None
+    return (now + delta).astimezone(timezone.utc).strftime(EXPIRES_FORMAT)
+
+
+def is_expired(entry: dict, now: datetime) -> bool:
+    """True once now reaches expires_at; an entry without expires_at never expires."""
+    expires_at = entry.get('expires_at')
+    if expires_at is None:
+        return False
+    expires = datetime.strptime(expires_at, EXPIRES_FORMAT).replace(tzinfo=timezone.utc)
+    return now >= expires
+
+
+def _valid_expiry(visibility: str, expires_at: Any) -> bool:
+    return (visibility == 'open' and isinstance(expires_at, str)
+            and EXPIRES_RE.fullmatch(expires_at) is not None)
+
+
+def _check_expiry(visibility: str, expires_at: Any) -> None:
+    if expires_at is None:
+        return
+    if not isinstance(expires_at, str) or not EXPIRES_RE.fullmatch(expires_at):
+        raise ManifestError('Validade inválida: {!r}'.format(expires_at))
+    if visibility != 'open':
+        raise ManifestError(EXPIRY_OPEN_ONLY)
 
 
 def new_share_id() -> str:
@@ -60,6 +110,8 @@ def load_manifest(path: Path) -> dict:
                 raise ManifestError(f'Erro ao ler manifesto em {path}: câmera inválida')
         if not entry['cameras']:
             raise ManifestError(f'Erro ao ler manifesto em {path}: entrada sem câmera')
+        if 'expires_at' in entry and not _valid_expiry(entry['visibility'], entry['expires_at']):
+            raise ManifestError(f'Erro ao ler manifesto em {path}: validade inválida')
         if entry['trip_id'] in trip_ids:
             raise ManifestError(f'Erro ao ler manifesto em {path}: trip_id duplicado')
         if entry['share_id'] in share_ids:
@@ -89,7 +141,8 @@ def find_entry(manifest: dict, trip_id: str) -> Optional[dict]:
     return None
 
 
-def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], title: Optional[str] = None) -> dict:
+def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], title: Optional[str] = None,
+              expires_at: Optional[str] = None) -> dict:
     trip_id = str(trip['id'])
     if find_entry(manifest, trip_id):
         raise ManifestError('Viagem já adicionada')
@@ -102,6 +155,7 @@ def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], t
             raise ManifestError('Câmera inválida')
         if not trip.get(f'video_{camera}'):
             raise ManifestError('Vídeo ausente para câmera')
+    _check_expiry(visibility, expires_at)
     share_id = new_share_id()
     entry = {
         'trip_id': trip_id,
@@ -110,11 +164,14 @@ def add_entry(manifest: dict, trip: dict, visibility: str, cameras: List[str], t
         'cameras': list(cameras),
         'title': title,
     }
+    if expires_at is not None:
+        entry['expires_at'] = expires_at
     manifest['entries'].append(entry)
     return entry
 
 
-def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, cameras: Optional[List[str]] = None, title: Optional[str] = None) -> dict:
+def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, cameras: Optional[List[str]] = None,
+                 title: Optional[str] = None, expires_at: Any = KEEP) -> dict:
     trip_id = str(trip['id'])
     entry = find_entry(manifest, trip_id)
     if not entry:
@@ -130,9 +187,19 @@ def update_entry(manifest: dict, trip: dict, visibility: Optional[str] = None, c
             if not trip.get(f'video_{camera}'):
                 raise ManifestError('Vídeo ausente para câmera')
     old_visibility = entry['visibility']
+    new_visibility = visibility if visibility is not None else old_visibility
+    # Turning an entry private drops its expiry; an explicit expiry must fit the resulting visibility.
+    new_expires = entry.get('expires_at') if expires_at is KEEP else expires_at
+    if new_visibility != 'open' and expires_at is KEEP:
+        new_expires = None
+    _check_expiry(new_visibility, new_expires)
     if visibility is not None and visibility != old_visibility:
         entry['share_id'] = new_share_id()
         entry['visibility'] = visibility
+    if new_expires is None:
+        entry.pop('expires_at', None)
+    else:
+        entry['expires_at'] = new_expires
     if cameras is not None:
         entry['cameras'] = list(cameras)
     if title is not None:
