@@ -162,6 +162,8 @@ depois do próximo `publicar`.
 `conferir` automatiza parte disto (cabeçalhos de segurança, `/robots.txt`, 404, `/p/` bloqueado sem
 login, objetos abertos acessíveis e com Range). O restante é manual, num navegador:
 
+**Um `conferir` verde não prova que o Access funciona.** Sem o aplicativo Access o Worker responde 403 a tudo em `/p/`, e isso passa na verificação; só o teste manual de login (item 4 abaixo) detecta um Access ausente ou mal configurado.
+
 - [ ] Sem login (janela anônima): `/p/index.json`, `/p/<sid>.json` e um vídeo `/p/v/...` levam ao
   login ou respondem 403; nunca entregam conteúdo.
 - [ ] O endereço `*.workers.dev` do Worker não responde (`workers_dev = false`).
@@ -181,7 +183,8 @@ gratuito para uso de poucos amigos.
 
 | Sintoma | Causa provável | O que fazer |
 | --- | --- | --- |
-| `conferir`: FALHOU em `/p/...` (veio 200 ou 404) | O aplicativo Access não existe ou não cobre `/p` | Conferir domínio `viagens.example.com` e caminho `/p` no aplicativo Access |
+| O login nunca termina: depois de tentar entrar, `/p/...` continua dando 403 (o `conferir` fica verde) | O aplicativo Access não existe ou não cobre `/p`: sem ele o Worker responde 403 a toda requisição sem token, e o `conferir` aceita 403 | Conferir domínio `viagens.example.com` e caminho `/p` no aplicativo Access e refazer o teste manual de login (checklist, seção 7) |
+| `conferir`: FALHOU em `/p/...` | O que respondeu não é o Worker esperado (hostname errado no config, deploy antigo, rota ou domínio personalizado ausente) | Conferir `hostname` e rodar `implantar` |
 | 403 em tudo de `/p/`, mesmo logado | `aud` ou domínio da equipe errados no config | Corrigir `access_aud`/`access_team_domain` e rodar `implantar` |
 | `Configuração ... ainda tem o valor de exemplo` | Valor do modelo no `config.json` | Informar o valor real |
 | `rclone não encontrado` | rclone ausente | Instalar ou definir `RCLONE` |
