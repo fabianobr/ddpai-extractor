@@ -164,6 +164,7 @@ python3 -m src.sharing.share adicionar ID --aberta --valido 12h   # 12h, 1d, 3d.
 python3 -m src.sharing.share alterar ID --valido 3d               # estende (ou encurta) sem trocar o link
 python3 -m src.sharing.share alterar ID --aberta                  # já aberta: mantém o prazo; vinda de privada: 1d
 python3 -m src.sharing.share alterar ID --privada                 # tira o prazo (privada não tem validade)
+python3 -m src.sharing.share alterar ID --novo-link               # novo link, mesma visibilidade, câmeras, título e prazo
 ```
 
 - `--valido` vale só para entradas abertas: com `--privada` é erro.
@@ -174,10 +175,18 @@ python3 -m src.sharing.share alterar ID --privada                 # tira o prazo
 - `publicar` apaga do bucket os objetos das entradas expiradas (a linha `Expirada(s), tirada(s) do site: …`
   avisa quais foram), mas **mantém a entrada no manifesto**. Para reativar, use `alterar ID --valido X`
   e `publicar` de novo.
+- O prazo conta a partir do `adicionar`/`alterar`, **não** do `publicar`: uma transcodificação longa
+  consome parte de uma validade curta (com `12h`, por exemplo, o que demorar para publicar já foi descontado).
+- Reativar uma entrada expirada (`alterar ID --valido X` e `publicar`) recodifica e reenvia os vídeos dela,
+  porque o `publicar` anterior os apagou do bucket.
 - `conferir` espera 410 (ou 404) nas chaves publicadas de entradas expiradas; qualquer outra resposta falha.
-- O Worker responde 410 `Este link expirou.` depois do prazo. Os vídeos de uma entrada seguem a validade
-  do documento dela. Entradas abertas publicadas antes dessa mudança não têm prazo gravado e só passam a
-  expirar quando forem publicadas de novo.
+  Para os documentos abertos que ainda valem, ele também confere o cabeçalho `X-Link-Expires-At` da
+  resposta 200: tem de ser igual ao `expires_at` do manifesto (e ausente nas entradas sem prazo). Se
+  diferir, a falha aparece como `validade no site difere do manifesto (site: ..., manifesto: ...)`.
+- O Worker responde 410 `Este link expirou.` depois do prazo e envia `X-Link-Expires-At: <expires_at>` nas
+  respostas de sucesso de uma entrada com prazo. Os vídeos de uma entrada seguem a validade do documento dela.
+- Entradas abertas criadas antes dessa mudança não têm prazo. Para aplicar um: `alterar ID --valido 1d` e
+  `publicar` (só o JSON pequeno é reenviado; os vídeos não mudam).
 - A prévia local (`preparar` e `visualizar`) **ignora** a validade. Por isso o plano de `preparar` pode listar
   entradas já expiradas que o `publicar` vai deixar de fora.
 
@@ -186,10 +195,12 @@ python3 -m src.sharing.share alterar ID --privada                 # tira o prazo
 `remover` e depois `publicar`: os objetos saem do bucket e o link passa a dar 404 ("link indisponível").
 Entradas **abertas** podem continuar abrindo por até 5 minutos para quem já as abriu (cache do navegador,
 `public, max-age=300`, ou até o fim do cache se o prazo estiver mais perto). Mudar a visibilidade
-(`alterar`) gera um novo link; o antigo para de funcionar depois do próximo `publicar`.
+(`alterar --aberta|--privada`) gera um novo link; o antigo para de funcionar depois do próximo `publicar`.
 
-Para um vazamento, a saída mais segura é a validade curta mais um link novo: `alterar ID --aberta` gera
-outro `share_id`, e o antigo expira em no máximo 5 minutos após o `publicar` (ou no próprio prazo).
+Para um vazamento, a saída é um link novo: `alterar ID --novo-link` e depois `publicar`. O comando gera outro
+`share_id` mantendo visibilidade, câmeras, título e prazo; os objetos do link antigo são apagados no
+`publicar` e podem seguir abrindo por até 5 minutos para quem já os abriu (cache do navegador). Combine com
+uma validade curta (`--valido`) para limitar o estrago.
 
 ### 6.3 Limite de acessos por IP
 

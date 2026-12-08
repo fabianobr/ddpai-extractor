@@ -56,7 +56,9 @@ Expiração: o documento da entrada aberta (`a/<sid>.json`) pode ter o metadado 
 (`AAAA-MM-DDTHH:MM:SSZ`, UTC). Em toda requisição a `/a/...` (documento ou vídeo, GET ou HEAD) o Worker
 consulta esse metadado: sem ele, serve como antes; com data futura, serve com `max-age` limitado ao
 tempo restante (no máximo 300 s); com data passada, igual ao instante atual ou malformada, responde
-410 `Este link expirou.` com `Cache-Control: no-store`. Vídeo sem o documento da entrada: 404. As rotas
+410 `Este link expirou.` com `Cache-Control: no-store`. Respostas de sucesso (200/206) de uma entrada com
+prazo válido levam `X-Link-Expires-At: <valor>` (o `share conferir` compara com o manifesto); sem prazo, sem o
+cabeçalho. Vídeo sem o documento da entrada: 404. As rotas
 `/p/...` não são afetadas.
 
 ## Deploy
