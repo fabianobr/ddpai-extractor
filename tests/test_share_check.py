@@ -1,0 +1,191 @@
+import unittest
+import urllib.error
+import urllib.request
+
+from src.sharing import check
+
+HOST = 'share.example.net'
+BASE = 'https://' + HOST
+SID_A = 'A' * 22
+SID_P = 'P' * 22
+RANGE = {'Range': 'bytes=0-1'}
+
+PUBLISHED = {
+    'a/{}.json'.format(SID_A): 'd1',
+    'a/v/{}_front.mp4'.format(SID_A): 'd2',
+    'p/{}.json'.format(SID_P): 'd3',
+    'p/v/{}_rear.mp4'.format(SID_P): 'd4',
+    'p/index.json': 'd5',
+}
+
+GOOD_HEADERS = {
+    'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+    'x-robots-tag': 'noindex, nofollow',
+    'strict-transport-security': 'max-age=31536000',
+    'x-content-type-options': 'nosniff',
+}
+LOGIN = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login/' + HOST})
+
+
+def good_responses():
+    return {
+        (BASE + '/', ()): (200, dict(GOOD_HEADERS)),
+        (BASE + '/robots.txt', ()): (200, {}),
+        (BASE + '/nao-existe', ()): (404, {}),
+        (BASE + '/p/index.json', ()): LOGIN,
+        (BASE + '/p/entrar?volta=', ()): LOGIN,
+        (BASE + '/p/{}.json'.format(SID_P), ()): (403, {}),
+        (BASE + '/p/v/{}_rear.mp4'.format(SID_P), tuple(RANGE.items())): (403, {}),
+        (BASE + '/a/{}.json'.format(SID_A), ()): (200, {}),
+        (BASE + '/a/v/{}_front.mp4'.format(SID_A), tuple(RANGE.items())):
+            (206, {'content-range': 'bytes 0-1/1000'}),
+    }
+
+
+class FakeFetch:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def __call__(self, url, headers):
+        self.calls.append((url, dict(headers)))
+        value = self.responses[(url, tuple(sorted(headers.items())))]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def run(responses, published=None):
+    fetch = FakeFetch(responses)
+    results = check.run_checks(HOST, PUBLISHED if published is None else published, fetch)
+    return results, fetch
+
+
+class RunChecksTest(unittest.TestCase):
+    def test_all_ok(self):
+        results, fetch = run(good_responses())
+        self.assertEqual(len(results), 9)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+        self.assertEqual(len(fetch.calls), 9)
+        for url, headers in fetch.calls:
+            self.assertTrue(url.startswith(BASE))
+            self.assertIn(headers, ({}, RANGE))
+
+    def test_order_of_checks(self):
+        _, fetch = run(good_responses())
+        urls = [u[len(BASE):] for u, _ in fetch.calls]
+        self.assertEqual(urls[:5], ['/', '/robots.txt', '/nao-existe', '/p/index.json', '/p/entrar?volta='])
+
+    def test_private_200_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/v/{}_rear.mp4'.format(SID_P), tuple(RANGE.items()))] = (200, {})
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('200', failed[0][2])
+
+    def test_redirect_elsewhere_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {'location': 'https://evil.example/'})
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('evil.example', failed[0][2])
+
+    def test_redirect_without_location_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (302, {})
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_redirect_to_access_path_is_ok(self):
+        responses = good_responses()
+        responses[(BASE + '/p/index.json', ())] = (303, {'location': '/cdn-cgi/access/login/x'})
+        results, _ = run(responses)
+        self.assertTrue(all(ok for ok, _, _ in results), results)
+
+    def test_network_error_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/robots.txt', ())] = urllib.error.URLError('sem rede')
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('robots', failed[0][1])
+        self.assertIn('sem rede', failed[0][2])
+
+    def test_missing_security_header_is_failure(self):
+        for header in GOOD_HEADERS:
+            responses = good_responses()
+            headers = dict(GOOD_HEADERS)
+            del headers[header]
+            responses[(BASE + '/', ())] = (200, headers)
+            results, _ = run(responses)
+            failed = [r for r in results if not r[0]]
+            self.assertEqual(len(failed), 1, header)
+            self.assertIn(header, failed[0][2])
+
+    def test_wrong_header_value_is_failure(self):
+        responses = good_responses()
+        headers = dict(GOOD_HEADERS, **{'x-content-type-options': 'sniff'})
+        responses[(BASE + '/', ())] = (200, headers)
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_open_video_without_range_support_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/a/v/{}_front.mp4'.format(SID_A), tuple(RANGE.items()))] = (
+            200, {'content-range': 'bytes 0-1/1000'})
+        results, _ = run(responses)
+        failed = [r for r in results if not r[0]]
+        self.assertEqual(len(failed), 1)
+        self.assertIn('200', failed[0][2])
+
+    def test_open_video_bad_content_range_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/a/v/{}_front.mp4'.format(SID_A), tuple(RANGE.items()))] = (
+            206, {'content-range': 'bytes 5-9/1000'})
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_open_json_not_200_is_failure(self):
+        responses = good_responses()
+        responses[(BASE + '/a/{}.json'.format(SID_A), ())] = (404, {})
+        results, _ = run(responses)
+        self.assertEqual(len([r for r in results if not r[0]]), 1)
+
+    def test_nothing_published_only_runs_base_checks(self):
+        results, _ = run(good_responses(), published={})
+        self.assertEqual(len(results), 5)
+
+
+class NoRedirectHandlerTest(unittest.TestCase):
+    def test_no_redirect_following(self):
+        handler = check.NoRedirect()
+        req = urllib.request.Request(BASE + '/')
+        self.assertIsNone(handler.redirect_request(req, None, 302, 'Found', {}, 'https://elsewhere.example/'))
+
+    def test_http_fetch_uses_no_redirect_opener(self):
+        built = []
+
+        class FakeOpener:
+            def open(self, req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, 302, 'Found', {'Location': '/x', 'X-A': 'B'}, None)
+
+        def fake_build(*handlers):
+            built.extend(handlers)
+            return FakeOpener()
+
+        original = check.urllib.request.build_opener
+        check.urllib.request.build_opener = fake_build
+        try:
+            status, headers = check.http_fetch(BASE + '/', {})
+        finally:
+            check.urllib.request.build_opener = original
+        self.assertEqual(status, 302)
+        self.assertEqual(headers['location'], '/x')
+        self.assertEqual(headers['x-a'], 'B')
+        self.assertTrue(any(isinstance(h, check.NoRedirect) for h in built))
+
+
+if __name__ == '__main__':
+    unittest.main()

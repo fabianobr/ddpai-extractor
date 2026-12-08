@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from src.sharing import preview
+from src.sharing import check, preview
 from src.sharing.config import (
     RENDERED_PATH,
     TEMPLATE_PATH,
@@ -147,6 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command('publicar', 'envia ao R2 o que mudou desde a última publicação e remove o que saiu')
     p.add_argument('--simular', action='store_true', help='só mostra o plano; não envia nada')
     p.add_argument('--sim', action='store_true', help='não pergunta antes de publicar')
+
+    command('conferir', 'confere o site publicado: cabeçalhos, privadas bloqueadas sem login e abertas acessíveis')
     return parser
 
 
@@ -334,6 +336,27 @@ def cmd_publicar(args, paths, out, transcoder, runner, ask) -> int:
     return 0
 
 
+def cmd_conferir(args, paths, out, fetch) -> int:
+    try:
+        config = load_config(paths['config'])
+    except ConfigError as exc:
+        raise CliError(str(exc))
+    manifest = load_manifest(paths['manifest'])
+    results = check.run_checks(config['hostname'], manifest.get('published', {}), fetch)
+    failed = 0
+    for ok, description, detail in results:
+        if ok:
+            print('OK      {}'.format(description), file=out)
+        else:
+            failed += 1
+            print('FALHOU  {}: {}'.format(description, detail), file=out)
+    if failed:
+        print('{} verificação(ões) falharam.'.format(failed), file=out)
+        return 1
+    print('Tudo certo.', file=out)
+    return 0
+
+
 def describe_os_error(exc: OSError) -> str:
     name = getattr(exc, 'filename', None)
     if isinstance(exc, FileNotFoundError) and name in ('ffmpeg', 'ffprobe'):
@@ -342,7 +365,8 @@ def describe_os_error(exc: OSError) -> str:
 
 
 def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, transcoder=ensure_transcoded,
-         runner: Callable[[List[str], Path], int] = run_command, ask=input) -> int:
+         runner: Callable[[List[str], Path], int] = run_command, ask=input,
+         fetch=check.http_fetch) -> int:
     parser = build_parser()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -352,7 +376,7 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
         return code if isinstance(code, int) else (0 if code is None else 2)
     if args.comando is None:
         parser.print_usage(err)
-        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar, publicar)', file=err)
+        print('erro: informe um comando (listar, adicionar, alterar, remover, preparar, visualizar, implantar, publicar, conferir)', file=err)
         return 2
 
     pasta = Path(args.pasta) if args.pasta else ROOT / 'working_data' / 'share'
@@ -379,6 +403,8 @@ def main(argv: Optional[List[str]] = None, out=sys.stdout, err=sys.stderr, trans
             return cmd_implantar(args, paths, out, runner)
         if args.comando == 'publicar':
             return cmd_publicar(args, paths, out, transcoder, runner, ask)
+        if args.comando == 'conferir':
+            return cmd_conferir(args, paths, out, fetch)
         return cmd_preparar(args, paths, out, transcoder)
     except (CliError, ManifestError, StagingError, TranscodeError) as exc:
         print('Erro: {}'.format(exc), file=err)

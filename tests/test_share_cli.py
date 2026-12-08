@@ -478,6 +478,53 @@ class ShareCliTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse((self.pasta / 'staging').exists())
 
+    def conferir_fetch(self, fail=False):
+        sid = json.loads(self.manifest_path.read_text(encoding='utf-8'))['entries'][0]['share_id']
+        base = 'https://share.example.net'
+        headers = {
+            'content-security-policy': "frame-ancestors 'none'",
+            'x-robots-tag': 'noindex',
+            'strict-transport-security': 'max-age=1',
+            'x-content-type-options': 'nosniff',
+        }
+        login = (302, {'location': 'https://team.cloudflareaccess.com/cdn-cgi/access/login'})
+        responses = {
+            base + '/': (200, headers),
+            base + '/robots.txt': (200, {}),
+            base + '/nao-existe': (404, {}),
+            base + '/p/index.json': (200, {}) if fail else login,
+            base + '/p/entrar?volta=': login,
+            base + '/p/{}.json'.format(sid): (403, {}),
+        }
+        return lambda url, hdrs: responses[url]
+
+    def test_conferir_exit_codes(self):
+        self.write_config()
+        self.assertEqual(self.run_code('adicionar', TRIP_ID, '--privada'), 0)
+        sid = self.manifest()['entries'][0]['share_id']
+        data = self.manifest()
+        data['published'] = {'p/{}.json'.format(sid): 'digest', 'p/index.json': 'digest2'}
+        share.save_manifest(self.manifest_path, data)
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch())
+        self.assertEqual(code, 0, err)
+        self.assertIn('OK ', out)
+        self.assertNotIn('FALHOU', out)
+        self.assertIn('Tudo certo.', out)
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch(fail=True))
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.startswith('FALHOU') for line in out.splitlines()), out)
+        self.assertIn('1 verificação(ões) falharam.', out)
+
+    def test_conferir_without_config_exits_2(self):
+        code, out, err = self.invoke('conferir', fetch=self.conferir_fetch)
+        self.assertEqual(code, 2)
+        self.assertIn('config.json', err)
+
+    def test_no_command_message_lists_conferir(self):
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(share.main([], out=out, err=err), 2)
+        self.assertIn('conferir', err.getvalue())
+
     def test_wrangler_command(self):
         with mock.patch.dict(share.os.environ, {'WRANGLER': '/x/wrangler --flag'}):
             self.assertEqual(share.wrangler_command(), ['/x/wrangler', '--flag'])
